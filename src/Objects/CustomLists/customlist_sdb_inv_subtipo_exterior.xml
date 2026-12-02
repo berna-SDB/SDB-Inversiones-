@@ -1,0 +1,24 @@
+<customlist scriptid="customlist_sdb_inv_subtipo_exterior">
+  <description>Subtipo de Inversión del Exterior</description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>SDB | Subtipo Exterior</name>
+  <customvalues>
+    <customvalue scriptid="val_ext1">
+      <abbreviation>E</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Exterior 1</value>
+    </customvalue>
+    <customvalue scriptid="val_ext2">
+      <abbreviation>E</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Exterior 2</value>
+    </customvalue>
+    <customvalue scriptid="val_ext3">
+      <abbreviation>E</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Exterior 3</value>
+    </customvalue>
+  </customvalues>
+</customlist>

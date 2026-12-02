@@ -10,41 +10,116 @@
  *  - dar de baja líneas existentes
  * Al confirmar genera un Journal Entry con las diferencias y actualiza los records.
  */
-define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/url', 'N/redirect', 'N/currency'],
-(serverWidget, search, record, runtime, log, url, redirect, currency) => {
 
-    const REC_COMITENTE    = 'customrecord_sdb_inv_ext_comitente';
-    const REC_INSTRUMENTO  = 'customrecord_sdb_inv_ext_instrumento';
-    const REC_CASH         = 'customrecord_sdb_inv_ext_cash';
-    const REC_TIPO         = 'customrecord_sdb_inv_ext_tipo';
-    const SUBSIDIARY_ID    = '6';  // Subsidiaria fija para los asientos del exterior
-    const BASE_CURRENCY_ID = '1';  // ARS
+define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/url', 'N/redirect', 'N/format'], (serverWidget, search, record, runtime, log, url, redirect, format) => {
 
-    const CUENTA_INTERESES_INVERSIONES = '1025';
-    const CUENTA_INVERSIONES_EXTERIOR = '222';
+    const GLOBALS = {
+        SUBSIDIARY_ID: '6',                                  // Subsidiaria fija para los asientos del exterior
+        BASE_CURRENCY_ID: '1',                               // ARS
+        CTA_INTERESES_INVERSIONES: '1025',                   // Contrapartida de alta/baja/ajuste de instrumentos
+        CTA_INVERSIONES_EXTERIOR: '222',                     // (reservada — ver nota de JE pendiente)
+        SUBTIPO_LIST: 'customlist_sdb_inv_ext_subtipo',
+        SAVED_SEARCH_REPORTE: 'customsearch_sdb_reporte_inst_exterior',
+        TC_BNA_TIPO: '2',                                    // Tipo de cotización BNA a usar para el TC
+        JE_BODY_COMITENTE: 'custbody_sdb_inv_ext_comitente',
+        JE_COL_INSTRUMENTO: 'custcol_sdb_inv_ext_instrumento',
+        JE_COL_CASH: 'custcol_sdb_inv_ext_cash'
+    };
+
+    const EXT_COMITENTE = {
+        RECORD_TYPE: 'customrecord_sdb_inv_ext_comitente',
+        CUENTA_BANCO: 'custrecord_sdb_extcc_cuenta_de_banco'
+    };
+
+    const EXT_CASH = {
+        RECORD_TYPE: 'customrecord_sdb_inv_ext_cash',
+        COMITENTE: 'custrecord_sdb_extcash_comitente',
+        MONEDA: 'custrecord_sdb_extcash_moneda',
+        CTA_CONTABLE: 'custrecord_sdb_extcash_cta_contable',
+        CTA_DIF_CAMBIO: 'custrecord_sdb_extcash_cta_dif_cam',
+        SALDO_ACTUAL: 'custrecord_sdb_extcash_saldo_actual',
+        FECHA_ACTUAL: 'custrecord_sdb_extcash_fecha_actual',
+        TC: 'custrecord_sdb_extcash_tc'
+    };
+
+    const EXT_INSTRUMENTO = {
+        RECORD_TYPE: 'customrecord_sdb_inv_ext_instrumento',
+        COMITENTE: 'custrecord_sdb_extinst_comitente',
+        ISIN: 'custrecord_sdb_extinst_isin',
+        TIPO: 'custrecord_sdb_extinst_tipo',
+        SUBTIPO: 'custrecord_sdb_extinst_subtipo',
+        MONEDA: 'custrecord_sdb_extinst_moneda',
+        CTA_CONTABLE: 'custrecord_sdb_extinst_cta_contable',
+        CANTIDAD: 'custrecord_sdb_extinst_cantidad',
+        VALOR_ACTUAL: 'custrecord_sdb_extinst_valor_actual',
+        FECHA_ACTUAL: 'custrecord_sdb_extinst_fecha_actual',
+        TC: 'custrecord_sdb_extinst_tc'
+    };
+
+    const EXT_TIPO = {
+        RECORD_TYPE: 'customrecord_sdb_inv_ext_tipo',
+        CTA_RESULTADO: 'custrecord_sdb_exttipo_cta_resultado',
+        CUENTA: 'custrecord_sdb_exttipo_cuenta'   // Cuenta contable del instrumento, según su tipo
+    };
+
+    // Cotizaciones BNA — fuente del tipo de cambio (moneda → ARS) por fecha.
+    const TC_BNA = {
+        RECORD_TYPE: 'customrecord_sdb_loc_ar_tc_bna',
+        FECHA: 'custrecord_sdb_fecha_cotizacion',
+        TIPO: 'custrecord_sdb_tipo_cotizacion_bna',
+        MONEDA: 'custrecord_sdb_moneda_cotizacion_bna',
+        TASA_COMPRA: 'custrecord_sdb_tasa_compra_cotiza_bna'
+    };
 
     // ─────────────────────────── ENTRY ────────────────────────────────
     function onRequest(context) {
-        // Endpoint JSON: TC por (moneda, fecha) → consumido por el JS de cada fila al cambiar la fecha.
-        if (context.request.method === 'GET' && context.request.parameters.action === 'lookup_tc') {
-            const fechaStr = context.request.parameters.fecha || '';
-            const monedaId = context.request.parameters.moneda || '';
+        const { request, response } = context;
+
+        // Endpoint JSON: TC por (moneda, fecha) → consumido por el JS de cada fila al cambiar la fecha/moneda.
+        if (request.method === 'GET' && request.parameters.action === 'lookup_tc') {
             let tc = 1;
             try {
-                tc = _tipoCambio(monedaId, _parseTcDate(fechaStr));
-            } catch (e) { /* silent */ }
-            context.response.setHeader({ name: 'Content-Type', value: 'application/json' });
-            context.response.write(JSON.stringify({ tc: tc }));
+                tc = _tipoCambio(request.parameters.moneda || '', _parseTcDate(request.parameters.fecha || ''));
+            } catch (error) {
+                log.error('onRequest lookup_tc', error.message);
+            }
+            response.setHeader({ name: 'Content-Type', value: 'application/json' });
+            response.write(JSON.stringify({ tc: _fmtTc(tc) }));
             return;
         }
 
-        if (context.request.method === 'POST') {
+        // Endpoint JSON: preview del monto destino de una transferencia entre cuentas de cash.
+        // El cálculo real se vuelve a hacer en el POST (no se confía en el valor del cliente).
+        if (request.method === 'GET' && request.parameters.action === 'lookup_transfer') {
+            let out = { montoDestino: '', tcOrigen: '', tcDestino: '' };
+            try {
+                const monto = parseNum(request.parameters.monto || '');
+                const r = _calcularTransferencia(
+                    request.parameters.moneda_origen || '',
+                    request.parameters.moneda_destino || '',
+                    monto || 0,
+                    _parseTcDate(request.parameters.fecha || '')
+                );
+                out = {
+                    montoDestino: (monto && r.tcDestino > 0) ? r.montoDestino : '',
+                    tcOrigen: _fmtTc(r.tcOrigen),
+                    tcDestino: _fmtTc(r.tcDestino)
+                };
+            } catch (error) {
+                log.error('onRequest lookup_transfer', error.message);
+            }
+            response.setHeader({ name: 'Content-Type', value: 'application/json' });
+            response.write(JSON.stringify(out));
+            return;
+        }
+
+        if (request.method === 'POST') {
             let msg = '';
             try {
-                msg = procesarCierre(context.request);
-            } catch (e) {
-                log.error('onRequest POST', e.message + ' | ' + (e.stack || ''));
-                msg = `ERROR: ${e.message}`;
+                msg = procesarCierre(request);
+            } catch (error) {
+                log.error('onRequest POST', error.message + ' | ' + (error.stack || ''));
+                msg = `ERROR: ${error.message}`;
             }
             // POST-redirect-GET: evita reprocesar al hacer F5
             const script = runtime.getCurrentScript();
@@ -52,15 +127,15 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
                 scriptId: script.id,
                 deploymentId: script.deploymentId,
                 parameters: {
-                    custpage_comitente: context.request.parameters.custpage_comitente || '',
-                    custpage_tipo: context.request.parameters.custpage_tipo || '',
+                    custpage_comitente: request.parameters.custpage_comitente || '',
+                    custpage_tipo: request.parameters.custpage_tipo || '',
                     msg: msg.substring(0, 1800)
                 }
             });
             return;
         }
-        const msg = context.request.parameters.msg || '';
-        renderForm(context, msg);
+
+        renderForm(context, request.parameters.msg || '');
     }
 
     // ─────────────────────────── RENDER ───────────────────────────────
@@ -71,55 +146,34 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
         const tipoId = context.request.parameters.custpage_tipo || '';
         const comitentes = buscarComitentes();
         const comitenteSel = comitentes.find(c => c.id === comitenteId);
-        const ctaOrigenDefault = comitenteSel ? comitenteSel.ctaOrigen : '';
+        const ctaBancoDefault = comitenteSel ? comitenteSel.ctaBanco : '';
         const tipos = buscarTipos();
 
-        const selCom = form.addField({
-            id: 'custpage_comitente',
-            type: serverWidget.FieldType.SELECT,
-            label: 'Cuenta Comitente'
-        });
+        const selCom = form.addField({ id: 'custpage_comitente', type: serverWidget.FieldType.SELECT, label: 'Cuenta Comitente' });
         selCom.addSelectOption({ value: '', text: '-- Seleccionar --' });
-        comitentes.forEach(c => selCom.addSelectOption({
-            value: c.id,
-            text: c.name,
-            isSelected: c.id === comitenteId
-        }));
+        comitentes.forEach(c => selCom.addSelectOption({ value: c.id, text: c.name, isSelected: c.id === comitenteId }));
 
-        // Filtro opcional por Tipo de instrumento. Vacío = todos (comportamiento actual).
-        // Solo afecta la tabla de Instrumentos; Cash no se filtra.
-        const selTipo = form.addField({
-            id: 'custpage_tipo',
-            type: serverWidget.FieldType.SELECT,
-            label: 'Tipo'
-        });
+        // Filtro opcional por Tipo de instrumento. Vacío = todos. Solo afecta la tabla de Instrumentos.
+        const selTipo = form.addField({ id: 'custpage_tipo', type: serverWidget.FieldType.SELECT, label: 'Tipo' });
         selTipo.addSelectOption({ value: '', text: '-- Todos --' });
-        tipos.forEach(t => selTipo.addSelectOption({
-            value: t.id,
-            text: t.name,
-            isSelected: t.id === tipoId
-        }));
+        tipos.forEach(t => selTipo.addSelectOption({ value: t.id, text: t.name, isSelected: t.id === tipoId }));
 
         if (!comitenteId) {
-            const info = form.addField({
-                id: 'custpage_info',
-                type: serverWidget.FieldType.INLINEHTML,
-                label: ' '
-            });
+            const info = form.addField({ id: 'custpage_info', type: serverWidget.FieldType.INLINEHTML, label: ' ' });
             info.defaultValue = '<div style="padding:20px;">Seleccioná una cuenta comitente para empezar.</div>';
             form.addSubmitButton({ label: 'Cargar' });
             context.response.writePage(form);
             return;
         }
 
-        const cashActual  = buscarCash(comitenteId);
-        const instActual  = buscarInstrumentos(comitenteId, tipoId);
-        const subtipos    = buscarSubtipos();
-        const monedas     = buscarMonedas();
-        const cuentas     = buscarCuentas();
+        const cashActual = buscarCash(comitenteId);
+        const instActual = buscarInstrumentos(comitenteId, tipoId);
+        const subtipos = buscarSubtipos();
+        const monedas = buscarMonedas();
+        const cuentas = buscarCuentas();
 
-        // TC de hoy por moneda. La fecha por defecto de las filas es hoy y es igual para todas,
-        // así que el TC se calcula una sola vez por moneda (cacheado) y se usa como default del input.
+        // TC de hoy por moneda. La fecha por defecto de las filas es hoy e igual para todas,
+        // así que se calcula una sola vez por moneda (cacheado) y se usa como default del input.
         const _tcHoyCache = {};
         const tcHoy = (monedaId) => {
             const key = String(monedaId || '');
@@ -127,12 +181,8 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
             return _tcHoyCache[key];
         };
 
-        const tabla = form.addField({
-            id: 'custpage_tabla',
-            type: serverWidget.FieldType.INLINEHTML,
-            label: ' '
-        });
-        // Ocupa todo el ancho del form (debajo del comitente); sin esto el INLINEHTML cae en la 2da columna y corta las tablas
+        const tabla = form.addField({ id: 'custpage_tabla', type: serverWidget.FieldType.INLINEHTML, label: ' ' });
+        // Ocupa todo el ancho del form (debajo de los filtros); sin esto el INLINEHTML cae en la 2da columna.
         tabla.updateLayoutType({ layoutType: serverWidget.FieldLayoutType.OUTSIDEBELOW });
         tabla.updateBreakType({ breakType: serverWidget.FieldBreakType.STARTROW });
 
@@ -154,85 +204,141 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
 
         // Datalist compartido con todas las cuentas — autocomplete por texto
         html += '<datalist id="cuentas_datalist">';
-        cuentas.forEach(c => {
-            html += `<option value="${escapeHtml(c.name)}"></option>`;
-        });
+        cuentas.forEach(c => { html += `<option value="${escapeHtml(c.name)}"></option>`; });
         html += '</datalist>';
 
-        // ─── CUENTA CONTRA (maestro / default para todas las filas) ───
-        let masterContraText = '';
-        if (ctaOrigenDefault) {
-            const fMaster = cuentas.find(c => String(c.id) === String(ctaOrigenDefault));
-            if (fMaster) masterContraText = fMaster.name;
+        // ─── CUENTA BANCO (maestro / default para las filas de cash) ───
+        let masterBancoText = '';
+        if (ctaBancoDefault) {
+            const fMaster = cuentas.find(c => String(c.id) === String(ctaBancoDefault));
+            if (fMaster) masterBancoText = fMaster.name;
         }
         html += '<div class="ext-h2">Cuenta Banco</div>';
         html += '<div style="margin:4px 0 12px 0;">'
-              + `<input list="cuentas_datalist" name="ext_contra_master_text" value="${escapeHtml(masterContraText)}" oninput="syncCuenta(this,'ext_contra_master'); applyContraToAll();" style="width:260px;" />`
-              + `<input type="hidden" name="ext_contra_master" value="${escapeHtml(ctaOrigenDefault || '')}" />`
-              + '<span style="margin-left:10px;color:#666;font-size:12px;">Se aplica a las filas de cash. Podés editar cada fila después.</span>'
-              + '</div>';
+            + `<input list="cuentas_datalist" name="ext_contra_master_text" value="${escapeHtml(masterBancoText)}" oninput="syncCuenta(this,'ext_contra_master'); applyContraToAll();" style="width:260px;" />`
+            + `<input type="hidden" name="ext_contra_master" value="${escapeHtml(ctaBancoDefault || '')}" />`
+            + '<span style="margin-left:10px;color:#666;font-size:12px;">Se aplica a las filas de cash. Podés editar cada fila después.</span>'
+            + '</div>';
 
         // ─── FECHA (maestro / default para todas las filas) ───
         html += '<div class="ext-h2">Fecha</div>';
         html += '<div style="margin:4px 0 12px 0;">'
-              + '<input type="date" name="ext_fecha_master" value="' + _hoyIso() + '" onchange="applyFechaToAll()" style="width:200px;" />'
-              + '<span style="margin-left:10px;color:#666;font-size:12px;">Se aplica a la fecha de todas las filas (cash e instrumentos) y recalcula el TC. Podés editar cada fila después.</span>'
-              + '</div>';
+            + '<input type="date" name="ext_fecha_master" value="' + _hoyIso() + '" onchange="applyFechaToAll()" style="width:200px;" />'
+            + '<span style="margin-left:10px;color:#666;font-size:12px;">Se aplica a la fecha de todas las filas (cash, instrumentos y transferencias) y recalcula el TC. Podés editar cada fila después.</span>'
+            + '</div>';
 
         // ─── CASH ──────────────────────────────────────────────────
         html += '<div class="ext-h2">Cash</div>';
         html += '<div class="ext-wrap">';
         html += '<table class="ext-tbl" id="tbl_cash"><thead><tr>'
-              + '<th>ID</th><th>Moneda</th><th>Cuenta Contable</th><th>Cuenta Banco</th>'
-              + '<th class="num">Saldo Actual</th><th class="num">Saldo Nuevo</th>'
-              + '<th>Fecha</th><th class="num">TC</th><th>Baja</th>'
-              + '</tr></thead><tbody>';
-        cashActual.forEach((c, i) => {
-            html += rowCashExistente(c, i, monedas, cuentas, ctaOrigenDefault, tcHoy(c.moneda));
-        });
-        html += '</tbody></table>';
-        html += '</div>';
+            + '<th>ID</th><th>Moneda</th><th>Cuenta Contable</th><th>Cuenta Banco</th>'
+            + '<th class="num">Saldo Actual</th><th class="num">Saldo Nuevo</th>'
+            + '<th>Fecha</th><th class="num">TC</th><th>Baja</th>'
+            + '</tr></thead><tbody>';
+        cashActual.forEach((c, i) => { html += rowCashExistente(c, i, cuentas, ctaBancoDefault, tcHoy(c.moneda)); });
+        html += '</tbody></table></div>';
         html += `<button type="button" class="ext-btn" onclick="extAddCash()">+ Agregar cash</button>`;
+
+        // ─── TRANSFERENCIAS ENTRE CUENTAS ─────────────────────────
+        // Mueve saldo entre dos cash existentes. NO genera JE (solo ajusta el saldo de los records).
+        // El monto destino se calcula con el TC cruzado (por ARS) a la fecha elegida y es de solo lectura.
+        html += '<div class="ext-h2">Transferencias entre cuentas</div>';
+        html += '<div class="ext-wrap">';
+        html += '<table class="ext-tbl" id="tbl_transf"><thead><tr>'
+            + '<th>Cuenta Origen</th><th>Cuenta Destino</th>'
+            + '<th class="num">Monto Origen</th><th>Fecha</th>'
+            + '<th class="num">TC (orig→dest)</th><th class="num">Monto Destino</th>'
+            + '</tr></thead><tbody></tbody></table></div>';
+        html += `<button type="button" class="ext-btn" onclick="extAddTransf()">+ Agregar transferencia</button>`;
 
         // ─── INSTRUMENTOS ─────────────────────────────────────────
         html += '<div class="ext-h2">Instrumentos</div>';
         html += '<div class="ext-wrap">';
         html += '<table class="ext-tbl" id="tbl_inst"><thead><tr>'
-              + '<th>ID</th><th>Nombre</th><th>ISIN</th><th>Tipo</th><th>Subtipo</th>'
-              + '<th>Moneda</th><th>Cuenta Contable</th>'
-              + '<th class="num">Cant. Actual</th><th class="num">Cant. Nueva</th>'
-              + '<th class="num">Valor Actual</th><th class="num">Valor Nuevo</th>'
-              + '<th>Fecha</th><th class="num">TC</th><th>Baja</th>'
-              + '</tr></thead><tbody>';
-        instActual.forEach((inst, i) => {
-            html += rowInstExistente(inst, i, tipos, subtipos, monedas, cuentas, tcHoy(inst.moneda));
-        });
-        html += '</tbody></table>';
-        html += '</div>';
+            + '<th>ID</th><th>Nombre</th><th>ISIN</th><th>Tipo</th><th>Subtipo</th>'
+            + '<th>Moneda</th>'
+            + '<th class="num">Cant. Actual</th><th class="num">Cant. Nueva</th>'
+            + '<th class="num">Valor Actual</th><th class="num">Valor Nuevo</th>'
+            + '<th>Fecha</th><th class="num">TC</th><th>Baja</th>'
+            + '</tr></thead><tbody>';
+        instActual.forEach((inst, i) => { html += rowInstExistente(inst, i, tcHoy(inst.moneda)); });
+        html += '</tbody></table></div>';
         html += `<button type="button" class="ext-btn" onclick="extAddInst()">+ Agregar instrumento</button>`;
 
         html += `<input type="hidden" name="custpage_cash_count" id="custpage_cash_count" value="${cashActual.length}" />`;
         html += `<input type="hidden" name="custpage_inst_count" id="custpage_inst_count" value="${instActual.length}" />`;
+        html += `<input type="hidden" name="custpage_transf_count" id="custpage_transf_count" value="0" />`;
 
-        // JS de agregar filas
+        // Selects de transferencia. DESTINO: solo cash del comitente seleccionado. ORIGEN: cash de
+        // cualquier comitente (para traer fondos de otra cuenta). Operan sobre cash ya persistido;
+        // las filas nuevas que se agreguen en el form todavía no tienen id.
+        const cashDestino = cashActual.map(c => ({
+            id: c.id,
+            moneda: c.moneda,
+            label: `${c.monedaName || c.moneda} · ${c.nombre || ('#' + c.id)} (saldo ${fmt(c.saldoActual)})`
+        }));
+        const cashOrigen = buscarCashGlobal().map(c => ({
+            id: c.id,
+            moneda: c.moneda,
+            label: `${c.comitenteName || c.nombre || ('#' + c.id)} · ${c.monedaName || c.moneda} (saldo ${fmt(c.saldoActual)})`
+        }));
+
         const _sc = runtime.getCurrentScript();
-        const tcLookupUrl = url.resolveScript({
-            scriptId: _sc.id,
-            deploymentId: _sc.deploymentId,
-            params: { action: 'lookup_tc' }
+        const tcLookupUrl = url.resolveScript({ scriptId: _sc.id, deploymentId: _sc.deploymentId, params: { action: 'lookup_tc' } });
+        const transferLookupUrl = url.resolveScript({ scriptId: _sc.id, deploymentId: _sc.deploymentId, params: { action: 'lookup_transfer' } });
+        const reloadUrl = url.resolveScript({ scriptId: _sc.id, deploymentId: _sc.deploymentId });
+
+        html += clientScript({
+            tipos, subtipos, monedas, cuentas, cashOrigen, cashDestino,
+            ctaBancoDefault: ctaBancoDefault || '',
+            tcLookupUrl, transferLookupUrl, reloadUrl,
+            baseCurrencyId: GLOBALS.BASE_CURRENCY_ID,
+            hoyIso: _hoyIso()
         });
 
-        html += `<script>
-            window._tipos = ${JSON.stringify(tipos)};
-            window._subtipos = ${JSON.stringify(subtipos)};
-            window._monedas = ${JSON.stringify(monedas)};
-            window._cuentas = ${JSON.stringify(cuentas)};
-            window._ctaOrigenDefault = ${JSON.stringify(ctaOrigenDefault || '')};
-            window._tcLookupUrl = ${JSON.stringify(tcLookupUrl)};
-            window._baseCurrencyId = ${JSON.stringify(BASE_CURRENCY_ID)};
-            window._hoyIso = ${JSON.stringify(_hoyIso())};
-            // Al cambiar la fecha de una fila, busca el TC (Moneda → ARS) y lo completa.
-            // Editable: el usuario puede pisar el valor a mano después.
+        tabla.defaultValue = html;
+        
+        // Botón Volver → pantalla inicial (Suitelet sin comitente), vía window.open en extVolver.
+        form.addButton({ id: 'custpage_volver', label: 'Volver', functionName: 'extVolver' });
+
+        // Botón Reporte → abre el saved search de instrumentos filtrado por la cuenta comitente.
+        const reporteUrl = url.resolveTaskLink({
+            id: 'LIST_SEARCHRESULTS',
+            params: {
+                searchid: GLOBALS.SAVED_SEARCH_REPORTE,
+                CUSTRECORD_SDB_EXTINST_COMITENTE: comitenteId
+            }
+        });
+        form.addButton({
+            id: 'custpage_btn_reporte',
+            label: 'Reporte',
+            functionName: `window.open('${reporteUrl}', '_blank')`
+        });
+
+        form.addSubmitButton({ label: 'Confirmar Cierre' });
+        context.response.writePage(form);
+    }
+
+    // Bloque JS embebido del form. Se mantiene inline (el data viaja serializado); a futuro podría
+    // moverse a un Client Script externo (clientScriptModulePath) como en sdb_inv_reval_moneda_cs.js.
+    function clientScript(cfg) {
+        return `<script>
+            window._tipos = ${JSON.stringify(cfg.tipos)};
+            window._subtipos = ${JSON.stringify(cfg.subtipos)};
+            window._monedas = ${JSON.stringify(cfg.monedas)};
+            window._cuentas = ${JSON.stringify(cfg.cuentas)};
+            window._cashOrigen = ${JSON.stringify(cfg.cashOrigen)};
+            window._cashDestino = ${JSON.stringify(cfg.cashDestino)};
+            window._ctaBancoDefault = ${JSON.stringify(cfg.ctaBancoDefault)};
+            window._tcLookupUrl = ${JSON.stringify(cfg.tcLookupUrl)};
+            window._transferLookupUrl = ${JSON.stringify(cfg.transferLookupUrl)};
+            window._reloadUrl = ${JSON.stringify(cfg.reloadUrl)};
+            window._baseCurrencyId = ${JSON.stringify(cfg.baseCurrencyId)};
+            window._hoyIso = ${JSON.stringify(cfg.hoyIso)};
+
+            // El TC siempre se muestra con 4 decimales (requerimiento PM).
+            window._fmtTc = function(n){ var v = parseFloat(n); return isFinite(v) ? v.toFixed(4) : ''; };
+            // Busca el TC (Moneda → ARS) de una fila y lo completa. El campo queda editable.
             window.extLookupTc = function(prefix, i){
                 var fEl = document.querySelector('[name="'+prefix+'_fecha_'+i+'"]');
                 var mEl = document.querySelector('[name="'+prefix+'_moneda_'+i+'"]');
@@ -240,22 +346,26 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
                 if (!fEl || !mEl || !tEl) return;
                 var fecha = fEl.value, moneda = mEl.value;
                 if (!fecha || !moneda) return;
-                if (String(moneda) === String(window._baseCurrencyId)) { tEl.value = '1'; return; }
+                if (String(moneda) === String(window._baseCurrencyId)) { tEl.value = window._fmtTc(1); return; }
                 var u = window._tcLookupUrl + '&fecha=' + encodeURIComponent(fecha) + '&moneda=' + encodeURIComponent(moneda);
                 fetch(u, { credentials: 'same-origin' })
                     .then(function(r){ return r.text(); })
                     .then(function(txt){
                         var d; try { d = JSON.parse(txt); } catch(e){ console.error('[TC ext] respuesta no-JSON', txt.slice(0,120)); return; }
-                        if (d && typeof d.tc !== 'undefined') tEl.value = d.tc;
+                        if (d && typeof d.tc !== 'undefined') tEl.value = window._fmtTc(d.tc);
                     })
                     .catch(function(e){ console.error('[TC ext] fetch', e); });
+            };
+            // Tacha visualmente la fila al marcar "Baja".
+            window.extToggleBaja = function(cb){
+                var tr = cb.closest ? cb.closest('tr') : null;
+                if (tr) { if (cb.checked) tr.classList.add('baja'); else tr.classList.remove('baja'); }
             };
             window.extAddCash = function(){
                 var c = document.getElementById('custpage_cash_count');
                 var i = parseInt(c.value); c.value = i+1;
-                var tb = document.querySelector('#tbl_cash tbody');
                 var _mh = document.querySelector('input[name="ext_contra_master"]');
-                var _defContra = _mh ? _mh.value : window._ctaOrigenDefault;
+                var _defContra = _mh ? _mh.value : window._ctaBancoDefault;
                 var tr = document.createElement('tr');
                 tr.innerHTML = '<td><input type="hidden" name="cash_id_'+i+'" value="" />NUEVO</td>'
                     + '<td>'+selectHtml('cash_moneda_'+i, window._monedas, 'onchange="extLookupTc(&#39;cash&#39;,'+i+')"')+'</td>'
@@ -266,12 +376,11 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
                     + '<td><input type="date" name="cash_fecha_'+i+'" value="'+window._hoyIso+'" onchange="extLookupTc(&#39;cash&#39;,'+i+')" /></td>'
                     + '<td class="num"><input type="text" name="cash_tc_'+i+'" /></td>'
                     + '<td><input type="checkbox" name="cash_baja_'+i+'" disabled /></td>';
-                tb.appendChild(tr);
+                document.querySelector('#tbl_cash tbody').appendChild(tr);
             };
             window.extAddInst = function(){
                 var c = document.getElementById('custpage_inst_count');
                 var i = parseInt(c.value); c.value = i+1;
-                var tb = document.querySelector('#tbl_inst tbody');
                 var tr = document.createElement('tr');
                 tr.innerHTML = '<td><input type="hidden" name="inst_id_'+i+'" value="" />NUEVO</td>'
                     + '<td><input type="text" name="inst_nombre_'+i+'" /></td>'
@@ -279,7 +388,6 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
                     + '<td>'+selectHtml('inst_tipo_'+i, window._tipos)+'</td>'
                     + '<td>'+selectHtml('inst_subtipo_'+i, window._subtipos)+'</td>'
                     + '<td>'+selectHtml('inst_moneda_'+i, window._monedas, 'onchange="extLookupTc(&#39;inst&#39;,'+i+')"')+'</td>'
-                    + '<td>'+cuentaInputHtml('inst_cta_'+i, '')+'</td>'
                     + '<td class="num">-</td>'
                     + '<td class="num"><input type="text" name="inst_cant_'+i+'" /></td>'
                     + '<td class="num">-</td>'
@@ -287,7 +395,62 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
                     + '<td><input type="date" name="inst_fecha_'+i+'" value="'+window._hoyIso+'" onchange="extLookupTc(&#39;inst&#39;,'+i+')" /></td>'
                     + '<td class="num"><input type="text" name="inst_tc_'+i+'" /></td>'
                     + '<td><input type="checkbox" name="inst_baja_'+i+'" disabled /></td>';
-                tb.appendChild(tr);
+                document.querySelector('#tbl_inst tbody').appendChild(tr);
+            };
+            window.extAddTransf = function(){
+                var c = document.getElementById('custpage_transf_count');
+                var i = parseInt(c.value); c.value = i+1;
+                var tr = document.createElement('tr');
+                tr.innerHTML = '<td>'+cashSelectHtml('transf_origen_'+i, i, 'origen')+'</td>'
+                    + '<td>'+cashSelectHtml('transf_destino_'+i, i, 'destino')+'</td>'
+                    + '<td class="num"><input type="text" name="transf_monto_'+i+'" oninput="extCalcTransf('+i+')" /></td>'
+                    + '<td><input type="date" name="transf_fecha_'+i+'" value="'+window._hoyIso+'" onchange="extCalcTransf('+i+')" /></td>'
+                    + '<td class="num"><input type="text" name="transf_tc_'+i+'" readonly style="background:#f4f6f8;width:90px;" /></td>'
+                    + '<td class="num"><input type="text" name="transf_monto_dest_'+i+'" readonly style="background:#f4f6f8;" /></td>';
+                document.querySelector('#tbl_transf tbody').appendChild(tr);
+            };
+            function cashSelectHtml(name, i, list){
+                var arr = (list === 'origen') ? window._cashOrigen : window._cashDestino;
+                var s = '<select name="'+name+'" onchange="extCalcTransf('+i+')"><option value=""></option>';
+                arr.forEach(function(ca){ s += '<option value="'+ca.id+'">'+ca.label+'</option>'; });
+                return s + '</select>';
+            }
+            function cashMoneda(id){
+                var lists = [window._cashOrigen, window._cashDestino];
+                for (var l=0; l<lists.length; l++){
+                    for (var k=0; k<lists[l].length; k++){
+                        if (String(lists[l][k].id) === String(id)) return lists[l][k].moneda;
+                    }
+                }
+                return '';
+            }
+            // Pide el monto destino (TC cruzado a la fecha) y completa los campos de solo lectura.
+            window.extCalcTransf = function(i){
+                var oEl = document.querySelector('[name="transf_origen_'+i+'"]');
+                var dEl = document.querySelector('[name="transf_destino_'+i+'"]');
+                var mEl = document.querySelector('[name="transf_monto_'+i+'"]');
+                var fEl = document.querySelector('[name="transf_fecha_'+i+'"]');
+                var tcEl = document.querySelector('[name="transf_tc_'+i+'"]');
+                var mdEl = document.querySelector('[name="transf_monto_dest_'+i+'"]');
+                if (!oEl || !dEl || !mEl || !fEl) return;
+                var origenId = oEl.value, destId = dEl.value, monto = mEl.value, fecha = fEl.value;
+                if (tcEl) tcEl.value = ''; if (mdEl) mdEl.value = '';
+                if (!origenId || !destId || !monto || !fecha) return;
+                var u = window._transferLookupUrl
+                    + '&moneda_origen=' + encodeURIComponent(cashMoneda(origenId))
+                    + '&moneda_destino=' + encodeURIComponent(cashMoneda(destId))
+                    + '&fecha=' + encodeURIComponent(fecha)
+                    + '&monto=' + encodeURIComponent(monto);
+                fetch(u, { credentials: 'same-origin' })
+                    .then(function(r){ return r.text(); })
+                    .then(function(txt){
+                        var d; try { d = JSON.parse(txt); } catch(e){ console.error('[Transfer] respuesta no-JSON', txt.slice(0,120)); return; }
+                        if (!d) return;
+                        var tcO = parseFloat(d.tcOrigen), tcD = parseFloat(d.tcDestino);
+                        if (tcEl) tcEl.value = (isFinite(tcO) && isFinite(tcD) && tcD > 0) ? window._fmtTc(tcO / tcD) : '';
+                        if (mdEl && typeof d.montoDestino !== 'undefined') mdEl.value = d.montoDestino;
+                    })
+                    .catch(function(e){ console.error('[Transfer] fetch', e); });
             };
             function selectHtml(name, opts, attrs){
                 var s = '<select name="'+name+'"'+(attrs ? ' '+attrs : '')+'><option value=""></option>';
@@ -326,41 +489,60 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
                     if (t) t.value = txt;
                 }
             };
-            // Copia la fecha maestra a todas las filas (cash e inst) y recalcula el TC de cada una.
+            // Copia la fecha maestra a todas las filas (cash, inst y transferencias) y recalcula su TC.
             window.applyFechaToAll = function(){
                 var mf = document.querySelector('input[name="ext_fecha_master"]');
                 if (!mf) return;
                 var fecha = mf.value;
-                var dates = document.querySelectorAll('input[type="date"][name^="cash_fecha_"], input[type="date"][name^="inst_fecha_"]');
+                var dates = document.querySelectorAll('input[type="date"][name^="cash_fecha_"], input[type="date"][name^="inst_fecha_"], input[type="date"][name^="transf_fecha_"]');
                 for (var k=0; k<dates.length; k++){
                     dates[k].value = fecha;
-                    var parts = dates[k].name.split('_'); // ['cash'|'inst','fecha','<i>']
-                    if (window.extLookupTc) window.extLookupTc(parts[0], parts[2]);
+                    var parts = dates[k].name.split('_'); // ['cash'|'inst'|'transf','fecha','<i>']
+                    if (parts[0] === 'transf') { if (window.extCalcTransf) window.extCalcTransf(parts[2]); }
+                    else if (window.extLookupTc) { window.extLookupTc(parts[0], parts[2]); }
                 }
             };
-        </script>`;
+            // Vuelve a la pantalla inicial (Suitelet sin comitente). _reloadUrl se arma con
+            // runtime.getCurrentScript() en el server (id + deployment, sin parámetros).
+            window.extVolver = function(){ window.open(window._reloadUrl, '_self'); };
 
-        tabla.defaultValue = html;
-        form.addSubmitButton({ label: 'Confirmar Cierre' });
-        context.response.writePage(form);
+            // Cambiar comitente/tipo recarga por GET (no postea el cierre). Confirmar pide confirmación.
+            (function(){
+                function reload(){
+                    var com = document.getElementById('custpage_comitente');
+                    var tip = document.getElementById('custpage_tipo');
+                    window.location.href = window._reloadUrl
+                        + '&custpage_comitente=' + encodeURIComponent(com ? com.value : '')
+                        + '&custpage_tipo=' + encodeURIComponent(tip ? tip.value : '');
+                }
+                ['custpage_comitente','custpage_tipo'].forEach(function(idf){
+                    var el = document.getElementById(idf);
+                    if (el) el.addEventListener('change', reload);
+                });
+                var f = document.getElementById('main_form');
+                if (f) f.addEventListener('submit', function(e){
+                    if (!confirm('¿Confirmás el cierre? Se generarán los asientos y se actualizarán los registros.')) e.preventDefault();
+                });
+            })();
+        </script>`;
     }
 
     // ─────────────────────────── ROW HTML ─────────────────────────────
-    function rowCashExistente(c, i, monedas, cuentas, ctaOrigenDefault, tcDefault) {
+    function rowCashExistente(c, i, cuentas, ctaBancoDefault, tcDefault) {
         return `<tr>
             <td><input type="hidden" name="cash_id_${i}" value="${c.id}" />${c.id}</td>
             <td>${escapeHtml(c.monedaName)}<input type="hidden" name="cash_moneda_${i}" value="${c.moneda}" /></td>
             <td>${cuentaInputServerHtml(`cash_cta_${i}`, c.cta, cuentas)}</td>
-            <td>${cuentaInputServerHtml(`cash_contra_${i}`, ctaOrigenDefault, cuentas)}</td>
+            <td>${cuentaInputServerHtml(`cash_contra_${i}`, ctaBancoDefault, cuentas)}</td>
             <td class="num">${fmt(c.saldoActual)}</td>
             <td class="num"><input type="text" name="cash_saldo_${i}" value="" placeholder="${fmt(c.saldoActual)}" /></td>
             <td><input type="date" name="cash_fecha_${i}" value="${_hoyIso()}" onchange="extLookupTc('cash',${i})" /></td>
-            <td class="num"><input type="text" name="cash_tc_${i}" value="${tcDefault != null ? tcDefault : ''}" /></td>
-            <td><input type="checkbox" name="cash_baja_${i}" /></td>
+            <td class="num"><input type="text" name="cash_tc_${i}" value="${_fmtTc(tcDefault)}" /></td>
+            <td><input type="checkbox" name="cash_baja_${i}" onchange="extToggleBaja(this)" /></td>
         </tr>`;
     }
 
-    function rowInstExistente(inst, i, tipos, subtipos, monedas, cuentas, tcDefault) {
+    function rowInstExistente(inst, i, tcDefault) {
         return `<tr>
             <td><input type="hidden" name="inst_id_${i}" value="${inst.id}" />${inst.id}</td>
             <td>${escapeHtml(inst.nombre)}</td>
@@ -368,40 +550,38 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
             <td>${escapeHtml(inst.tipoName)}<input type="hidden" name="inst_tipo_${i}" value="${inst.tipo}" /></td>
             <td>${escapeHtml(inst.subtipoName || '')}<input type="hidden" name="inst_subtipo_${i}" value="${inst.subtipo || ''}" /></td>
             <td>${escapeHtml(inst.monedaName)}<input type="hidden" name="inst_moneda_${i}" value="${inst.moneda}" /></td>
-            <td>${cuentaInputServerHtml(`inst_cta_${i}`, inst.cta, cuentas)}</td>
             <td class="num">${fmt(inst.cantidad)}</td>
             <td class="num"><input type="text" name="inst_cant_${i}" value="" placeholder="${fmt(inst.cantidad)}" /></td>
             <td class="num">${fmt(inst.valorActual)}</td>
             <td class="num"><input type="text" name="inst_valor_${i}" value="" placeholder="${fmt(inst.valorActual)}" /></td>
             <td><input type="date" name="inst_fecha_${i}" value="${_hoyIso()}" onchange="extLookupTc('inst',${i})" /></td>
-            <td class="num"><input type="text" name="inst_tc_${i}" value="${tcDefault != null ? tcDefault : ''}" /></td>
-            <td><input type="checkbox" name="inst_baja_${i}" /></td>
+            <td class="num"><input type="text" name="inst_tc_${i}" value="${_fmtTc(tcDefault)}" /></td>
+            <td><input type="checkbox" name="inst_baja_${i}" onchange="extToggleBaja(this)" /></td>
         </tr>`;
     }
 
     // ─────────────────────────── BÚSQUEDAS ────────────────────────────
     function buscarComitentes() {
         const res = [];
-        // Default de "Cuenta Banco" = custrecord_sdb_extcc_cuenta_de_banco del comitente.
-        // Si el campo todavía no existe, fallback sin él.
-        let columns = ['internalid', 'name', 'custrecord_sdb_extcc_cuenta_de_banco'];
-        let withOrigen = true;
+        // Default de "Cuenta Banco" = EXT_COMITENTE.CUENTA_BANCO. Si el campo no existe aún, fallback sin él.
         try {
-            search.create({ type: REC_COMITENTE, filters: [['isinactive', 'is', 'F']], columns }).run().each(r => {
-                res.push({
-                    id: r.getValue('internalid'),
-                    name: r.getValue('name'),
-                    ctaOrigen: r.getValue('custrecord_sdb_extcc_cuenta_de_banco')
-                });
+            search.create({
+                type: EXT_COMITENTE.RECORD_TYPE,
+                filters: [['isinactive', 'is', 'F']],
+                columns: ['internalid', 'name', EXT_COMITENTE.CUENTA_BANCO]
+            }).run().each(r => {
+                res.push({ id: r.getValue('internalid'), name: r.getValue('name'), ctaBanco: r.getValue(EXT_COMITENTE.CUENTA_BANCO) });
                 return true;
             });
-        } catch (e) {
-            withOrigen = false;
+        } catch (error) {
+            log.audit('buscarComitentes', `Sin campo ${EXT_COMITENTE.CUENTA_BANCO}, fallback: ${error.message}`);
             res.length = 0;
-        }
-        if (!withOrigen) {
-            search.create({ type: REC_COMITENTE, filters: [['isinactive', 'is', 'F']], columns: ['internalid', 'name'] }).run().each(r => {
-                res.push({ id: r.getValue('internalid'), name: r.getValue('name'), ctaOrigen: '' });
+            search.create({
+                type: EXT_COMITENTE.RECORD_TYPE,
+                filters: [['isinactive', 'is', 'F']],
+                columns: ['internalid', 'name']
+            }).run().each(r => {
+                res.push({ id: r.getValue('internalid'), name: r.getValue('name'), ctaBanco: '' });
                 return true;
             });
         }
@@ -411,27 +591,43 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
     function buscarCash(comitenteId) {
         const res = [];
         search.create({
-            type: REC_CASH,
-            filters: [
-                ['custrecord_sdb_extcash_comitente', 'anyof', comitenteId],
-                'AND', ['isinactive', 'is', 'F']
-            ],
-            columns: [
-                'internalid',
-                'custrecord_sdb_extcash_moneda',
-                'custrecord_sdb_extcash_cta_contable',
-                'custrecord_sdb_extcash_saldo_actual',
-                'custrecord_sdb_extcash_fecha_actual'
-            ]
+            type: EXT_CASH.RECORD_TYPE,
+            filters: [[EXT_CASH.COMITENTE, 'anyof', comitenteId], 'AND', ['isinactive', 'is', 'F']],
+            columns: ['internalid', 'name', EXT_CASH.MONEDA, EXT_CASH.CTA_CONTABLE, EXT_CASH.CTA_DIF_CAMBIO, EXT_CASH.SALDO_ACTUAL, EXT_CASH.FECHA_ACTUAL]
         }).run().each(r => {
             res.push({
                 id: r.getValue('internalid'),
-                moneda: r.getValue('custrecord_sdb_extcash_moneda'),
-                monedaName: r.getText('custrecord_sdb_extcash_moneda'),
-                cta: r.getValue('custrecord_sdb_extcash_cta_contable'),
-                ctaName: r.getText('custrecord_sdb_extcash_cta_contable'),
-                saldoActual: r.getValue('custrecord_sdb_extcash_saldo_actual'),
-                fechaActual: r.getValue('custrecord_sdb_extcash_fecha_actual')
+                nombre: r.getValue('name'),
+                moneda: r.getValue(EXT_CASH.MONEDA),
+                monedaName: r.getText(EXT_CASH.MONEDA),
+                cta: r.getValue(EXT_CASH.CTA_CONTABLE),
+                ctaDifCambio: r.getValue(EXT_CASH.CTA_DIF_CAMBIO),
+                saldoActual: r.getValue(EXT_CASH.SALDO_ACTUAL)
+            });
+            return true;
+        });
+        return res;
+    }
+
+    // Todo el cash activo (de cualquier comitente). Se usa para los ORÍGENES de transferencia,
+    // que pueden ser cuentas de otro comitente. El comitenteName sirve para etiquetar el select.
+    function buscarCashGlobal() {
+        const res = [];
+        search.create({
+            type: EXT_CASH.RECORD_TYPE,
+            filters: [['isinactive', 'is', 'F']],
+            columns: ['internalid', 'name', EXT_CASH.COMITENTE, EXT_CASH.MONEDA, EXT_CASH.CTA_CONTABLE, EXT_CASH.CTA_DIF_CAMBIO, EXT_CASH.SALDO_ACTUAL]
+        }).run().each(r => {
+            res.push({
+                id: r.getValue('internalid'),
+                nombre: r.getValue('name'),
+                comitente: r.getValue(EXT_CASH.COMITENTE),
+                comitenteName: r.getText(EXT_CASH.COMITENTE),
+                moneda: r.getValue(EXT_CASH.MONEDA),
+                monedaName: r.getText(EXT_CASH.MONEDA),
+                cta: r.getValue(EXT_CASH.CTA_CONTABLE),
+                ctaDifCambio: r.getValue(EXT_CASH.CTA_DIF_CAMBIO),
+                saldoActual: r.getValue(EXT_CASH.SALDO_ACTUAL)
             });
             return true;
         });
@@ -440,39 +636,27 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
 
     function buscarInstrumentos(comitenteId, tipoId) {
         const res = [];
-        const filters = [
-            ['custrecord_sdb_extinst_comitente', 'anyof', comitenteId],
-            'AND', ['isinactive', 'is', 'F']
-        ];
-        if (tipoId) filters.push('AND', ['custrecord_sdb_extinst_tipo', 'anyof', tipoId]);
+        const filters = [[EXT_INSTRUMENTO.COMITENTE, 'anyof', comitenteId], 'AND', ['isinactive', 'is', 'F']];
+        if (tipoId) filters.push('AND', [EXT_INSTRUMENTO.TIPO, 'anyof', tipoId]);
         search.create({
-            type: REC_INSTRUMENTO,
+            type: EXT_INSTRUMENTO.RECORD_TYPE,
             filters: filters,
-            columns: [
-                'internalid', 'name',
-                'custrecord_sdb_extinst_isin',
-                'custrecord_sdb_extinst_tipo',
-                'custrecord_sdb_extinst_subtipo',
-                'custrecord_sdb_extinst_moneda',
-                'custrecord_sdb_extinst_cta_contable',
-                'custrecord_sdb_extinst_cantidad',
-                'custrecord_sdb_extinst_valor_actual'
-            ]
+            columns: ['internalid', 'name', EXT_INSTRUMENTO.ISIN, EXT_INSTRUMENTO.TIPO, EXT_INSTRUMENTO.SUBTIPO,
+                EXT_INSTRUMENTO.MONEDA, EXT_INSTRUMENTO.CTA_CONTABLE, EXT_INSTRUMENTO.CANTIDAD, EXT_INSTRUMENTO.VALOR_ACTUAL]
         }).run().each(r => {
             res.push({
                 id: r.getValue('internalid'),
                 nombre: r.getValue('name'),
-                isin: r.getValue('custrecord_sdb_extinst_isin'),
-                tipo: r.getValue('custrecord_sdb_extinst_tipo'),
-                tipoName: r.getText('custrecord_sdb_extinst_tipo'),
-                subtipo: r.getValue('custrecord_sdb_extinst_subtipo'),
-                subtipoName: r.getText('custrecord_sdb_extinst_subtipo'),
-                moneda: r.getValue('custrecord_sdb_extinst_moneda'),
-                monedaName: r.getText('custrecord_sdb_extinst_moneda'),
-                cta: r.getValue('custrecord_sdb_extinst_cta_contable'),
-                ctaName: r.getText('custrecord_sdb_extinst_cta_contable'),
-                cantidad: r.getValue('custrecord_sdb_extinst_cantidad'),
-                valorActual: r.getValue('custrecord_sdb_extinst_valor_actual')
+                isin: r.getValue(EXT_INSTRUMENTO.ISIN),
+                tipo: r.getValue(EXT_INSTRUMENTO.TIPO),
+                tipoName: r.getText(EXT_INSTRUMENTO.TIPO),
+                subtipo: r.getValue(EXT_INSTRUMENTO.SUBTIPO),
+                subtipoName: r.getText(EXT_INSTRUMENTO.SUBTIPO),
+                moneda: r.getValue(EXT_INSTRUMENTO.MONEDA),
+                monedaName: r.getText(EXT_INSTRUMENTO.MONEDA),
+                cta: r.getValue(EXT_INSTRUMENTO.CTA_CONTABLE),
+                cantidad: r.getValue(EXT_INSTRUMENTO.CANTIDAD),
+                valorActual: r.getValue(EXT_INSTRUMENTO.VALOR_ACTUAL)
             });
             return true;
         });
@@ -482,15 +666,11 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
     function buscarTipos() {
         const res = [];
         search.create({
-            type: REC_TIPO,
+            type: EXT_TIPO.RECORD_TYPE,
             filters: [['isinactive', 'is', 'F']],
-            columns: ['internalid', 'name', 'custrecord_sdb_exttipo_cta_resultado']
+            columns: ['internalid', 'name', EXT_TIPO.CTA_RESULTADO, EXT_TIPO.CUENTA]
         }).run().each(r => {
-            res.push({
-                id: r.getValue('internalid'),
-                name: r.getValue('name'),
-                ctaResultado: r.getValue('custrecord_sdb_exttipo_cta_resultado')
-            });
+            res.push({ id: r.getValue('internalid'), name: r.getValue('name'), ctaResultado: r.getValue(EXT_TIPO.CTA_RESULTADO), cuenta: r.getValue(EXT_TIPO.CUENTA) });
             return true;
         });
         return res;
@@ -498,14 +678,8 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
 
     function buscarSubtipos() {
         const res = [];
-        search.create({
-            type: 'customlist_sdb_inv_ext_subtipo',
-            filters: [['isinactive', 'is', 'F']],
-            columns: ['internalid', 'name']
-        }).run().each(r => {
-            res.push({ id: r.getValue('internalid'), name: r.getValue('name') });
-            return true;
-        });
+        search.create({ type: GLOBALS.SUBTIPO_LIST, filters: [['isinactive', 'is', 'F']], columns: ['internalid', 'name'] })
+            .run().each(r => { res.push({ id: r.getValue('internalid'), name: r.getValue('name') }); return true; });
         return res;
     }
 
@@ -514,15 +688,10 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
         search.create({
             type: 'account',
             filters: [['isinactive', 'is', 'F']],
-            columns: [
-                'internalid',
-                search.createColumn({ name: 'number', sort: search.Sort.ASC }),
-                'name'
-            ]
+            columns: ['internalid', search.createColumn({ name: 'number', sort: search.Sort.ASC }), 'name']
         }).run().each(r => {
             const num = r.getValue('number');
-            const nm  = r.getValue('name');
-            res.push({ id: r.getValue('internalid'), name: (num ? num + ' ' : '') + nm });
+            res.push({ id: r.getValue('internalid'), name: (num ? num + ' ' : '') + r.getValue('name') });
             return true;
         });
         return res;
@@ -530,28 +699,20 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
 
     function buscarMonedas() {
         const res = [];
-        search.create({
-            type: 'currency',
-            filters: [['isinactive', 'is', 'F']],
-            columns: ['internalid', 'name', 'symbol']
-        }).run().each(r => {
-            res.push({ id: r.getValue('internalid'), name: r.getValue('symbol') || r.getValue('name') });
-            return true;
-        });
+        search.create({ type: 'currency', filters: [['isinactive', 'is', 'F']], columns: ['internalid', 'name', 'symbol'] })
+            .run().each(r => { res.push({ id: r.getValue('internalid'), name: r.getValue('symbol') || r.getValue('name') }); return true; });
         return res;
     }
 
     // ─────────────────────────── PROCESAR CIERRE ─────────────────────
     /**
-     * Parsea el form, hace upsert sobre los records y arma el JE consolidado.
-     * Reglas:
-     *  - Update de valor (valor_nuevo distinto): D/H cuenta del instrumento × diferencia,
-     *    contrapartida = cta_resultado del tipo (instr) o cta_dif_cambio (cash).
-     *  - Alta (id vacío): D cuenta del instrumento × valor inicial; H cash de la misma
-     *    cuenta comitente en misma moneda. Si no existe cash de esa moneda, se omite la
-     *    contrapartida y se marca para revisión.
-     *  - Baja (checkbox tildado): H cuenta del instrumento × valor anterior; D cash misma
-     *    cuenta comitente. Setea isinactive=T y deja saldo en 0.
+     * Parsea el form, hace upsert sobre los records, ajusta el saldo de cash y arma el JE consolidado.
+     * Reglas de impacto en cash (instrumentos), por moneda de la cuenta comitente:
+     *  - Alta: valida que el cash alcance y debita el valor.
+     *  - Update que sube: valida que alcance y debita la diferencia. Que baja: acredita la diferencia.
+     *  - Baja total: acredita el valor anterior completo.
+     *  - Baja de cash con instrumentos vivos en esa moneda: queda en cero pero activo.
+     * Nota: el JE aún no refleja el fondeo/retorno de cash (contrapartida fija) — pendiente de definición.
      */
     function procesarCierre(request) {
         const comitenteId = request.parameters.custpage_comitente;
@@ -559,263 +720,323 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
 
         const cashCount = parseInt(request.parameters.custpage_cash_count || '0', 10);
         const instCount = parseInt(request.parameters.custpage_inst_count || '0', 10);
+        const transfCount = parseInt(request.parameters.custpage_transf_count || '0', 10);
+
+        // ── Carga única (evita N+1): mapas por id y por moneda ──
+        const cashList = buscarCash(comitenteId);
+        const instList = buscarInstrumentos(comitenteId, '');       // todos, sin filtro de tipo
+        const cashById = {}, cashByMoneda = {}, instById = {}, monedasConInst = {}, ctaResByTipo = {}, ctaCuentaByTipo = {};
+        cashList.forEach(c => { cashById[c.id] = c; if (!(String(c.moneda) in cashByMoneda)) cashByMoneda[String(c.moneda)] = c.id; });
+        // Cash de cualquier comitente — un origen de transferencia puede ser cuenta de otro comitente.
+        const cashByIdAll = {};
+        buscarCashGlobal().forEach(c => { cashByIdAll[c.id] = c; });
+        instList.forEach(x => { instById[x.id] = x; monedasConInst[String(x.moneda)] = true; });
+        buscarTipos().forEach(t => { ctaResByTipo[t.id] = t.ctaResultado; ctaCuentaByTipo[t.id] = t.cuenta; });
 
         const jeLines = [];
-        const cambios = { altas: 0, updates: 0, bajas: 0 };
+        const cambios = { altas: 0, updates: 0, bajas: 0, transferencias: 0 };
         const errores = [];
-        // Saldo de cash disponible por cuenta (en memoria), para validar y descontar las altas
-        // de instrumentos. Se persiste al final. cashAActualizar = saldos finales a guardar.
-        const saldoDisp = {};
-        const cashAActualizar = {};
-        // Saldo disponible del cash (lazy desde DB, ya refleja lo actualizado en el loop de Cash).
+        const saldoDisp = {};          // saldo de cash disponible en memoria (running balance)
+        const cashAActualizar = {};    // saldos finales a persistir por impacto de instrumentos
+        let fechaCierre = null;
+
+        const _cashIdDeMoneda = (m) => cashByMoneda[String(m || '')] || '';
+        const _hayInstrumentoEnMoneda = (m) => !!monedasConInst[String(m || '')];
         const _saldoCash = (cashId) => {
-            if (!(cashId in saldoDisp)) saldoDisp[cashId] = parseNum(getFieldValue(REC_CASH, cashId, 'custrecord_sdb_extcash_saldo_actual')) || 0;
+            if (!(cashId in saldoDisp)) {
+                const c = cashById[cashId] || cashByIdAll[cashId];
+                saldoDisp[cashId] = c ? (parseNum(c.saldoActual) || 0) : 0;
+            }
             return saldoDisp[cashId];
         };
-        // Impacta el cash: delta>0 acredita (devuelve), delta<0 debita (consume). Persiste al final.
+        // delta>0 acredita (devuelve), delta<0 debita (consume). Se persiste al final.
         const _aplicarACash = (cashId, delta) => {
             saldoDisp[cashId] = parseFloat((_saldoCash(cashId) + delta).toFixed(2));
             cashAActualizar[cashId] = saldoDisp[cashId];
         };
-        let fechaCierre = null;
+        const _trackFecha = (fecha) => {
+            const f = parseDate(fecha);
+            if (f && (!fechaCierre || f > fechaCierre)) fechaCierre = f;
+        };
 
         // ─── CASH ─────────────────────────────────────────────────
         for (let i = 0; i < cashCount; i++) {
-            const id        = request.parameters[`cash_id_${i}`] || '';
-            const moneda    = request.parameters[`cash_moneda_${i}`];
-            const cta       = request.parameters[`cash_cta_${i}`];
-            const ctaContra = request.parameters[`cash_contra_${i}`];
-            const saldoIn   = parseNum(request.parameters[`cash_saldo_${i}`]);
-            const fecha     = request.parameters[`cash_fecha_${i}`];
-            const tc        = parseNum(request.parameters[`cash_tc_${i}`]);
-            const baja      = request.parameters[`cash_baja_${i}`] === 'T' || request.parameters[`cash_baja_${i}`] === 'on';
-
-            const fechaParsed = parseDate(fecha);
-            if (fechaParsed && (!fechaCierre || fechaParsed > fechaCierre)) fechaCierre = fechaParsed;
-
-            if (id && baja) {
-                const saldoAnt = parseNum(getFieldValue(REC_CASH, id, 'custrecord_sdb_extcash_saldo_actual'));
-                const ctaAnt = getFieldValue(REC_CASH, id, 'custrecord_sdb_extcash_cta_contable');
-                // Si todavía hay instrumentos en esa moneda, el cash queda en cero pero activo
-                // (para poder recibir el valor que devuelvan esas bajas/ajustes de instrumentos).
-                const hayInstrumentos = existeInstrumentoActivoEnMoneda(comitenteId, moneda);
-                const valuesBaja = { custrecord_sdb_extcash_saldo_actual: 0 };
-                if (!hayInstrumentos) valuesBaja.isinactive = true;
-                record.submitFields({ type: REC_CASH, id, values: valuesBaja });
-                jeLines.push({ kind: 'cash_baja', cta: ctaAnt, ctaContra, monto: saldoAnt, cashId: id, moneda, tc });
-                cambios.bajas++;
-                continue;
-            }
-
-            if (id && saldoIn !== null) {
-                const saldoAnt = parseNum(getFieldValue(REC_CASH, id, 'custrecord_sdb_extcash_saldo_actual'));
-                const dif = saldoIn - (saldoAnt || 0);
-                if (dif !== 0) {
-                    const ctaDif = getFieldValue(REC_CASH, id, 'custrecord_sdb_extcash_cta_dif_cam');
-                    record.submitFields({
-                        type: REC_CASH, id,
-                        values: {
-                            custrecord_sdb_extcash_saldo_actual: saldoIn,
-                            custrecord_sdb_extcash_fecha_actual: parseDate(fecha),
-                            custrecord_sdb_extcash_tc: tc || ''
-                        }
-                    });
-                    jeLines.push({ kind: 'cash_update', cta, ctaContra: ctaDif, monto: dif, cashId: id, moneda, tc });
-                    cambios.updates++;
-                }
-                continue;
-            }
-
-            if (!id && saldoIn !== null && saldoIn !== 0) {
-                const nuevo = record.create({ type: REC_CASH });
-                nuevo.setValue('name', buildCashName(comitenteId, moneda));
-                nuevo.setValue('custrecord_sdb_extcash_comitente', comitenteId);
-                nuevo.setValue('custrecord_sdb_extcash_moneda', moneda);
-                nuevo.setValue('custrecord_sdb_extcash_cta_contable', cta);
-                nuevo.setValue('custrecord_sdb_extcash_saldo_actual', saldoIn);
-                nuevo.setValue('custrecord_sdb_extcash_fecha_actual', parseDate(fecha));
-                if (tc) nuevo.setValue('custrecord_sdb_extcash_tc', tc);
-                const nuevoCashId = nuevo.save();
-                jeLines.push({ kind: 'cash_alta', cta, ctaContra, monto: saldoIn, cashId: nuevoCashId, moneda, tc });
-                cambios.altas++;
+            try { procesarFilaCash(i); } catch (error) {
+                errores.push(`Cash fila ${i}: ${error.message}`);
+                log.error('procesarFilaCash', error.message);
             }
         }
-
+        // ─── TRANSFERENCIAS ENTRE CUENTAS ────────────────────────
+        // Después del cash (ven los saldos ya actualizados) y antes de instrumentos
+        // (el destino queda disponible para fondear un alta en la misma confirmación).
+        for (let i = 0; i < transfCount; i++) {
+            try { procesarFilaTransferencia(i); } catch (error) {
+                errores.push(`Transferencia fila ${i}: ${error.message}`);
+                log.error('procesarFilaTransferencia', error.message);
+            }
+        }
         // ─── INSTRUMENTOS ────────────────────────────────────────
         for (let i = 0; i < instCount; i++) {
-            const id        = request.parameters[`inst_id_${i}`] || '';
-            const nombre    = request.parameters[`inst_nombre_${i}`];
-            const isin      = request.parameters[`inst_isin_${i}`];
-            const tipo      = request.parameters[`inst_tipo_${i}`];
-            const subtipo   = request.parameters[`inst_subtipo_${i}`];
-            const moneda    = request.parameters[`inst_moneda_${i}`];
-            const cta       = request.parameters[`inst_cta_${i}`];
-            const cant      = parseNum(request.parameters[`inst_cant_${i}`]);
-            const valor     = parseNum(request.parameters[`inst_valor_${i}`]);
-            const fecha     = request.parameters[`inst_fecha_${i}`];
-            const tc        = parseNum(request.parameters[`inst_tc_${i}`]);
-            const baja      = request.parameters[`inst_baja_${i}`] === 'T' || request.parameters[`inst_baja_${i}`] === 'on';
-
-            const fechaInstParsed = parseDate(fecha);
-            if (fechaInstParsed && (!fechaCierre || fechaInstParsed > fechaCierre)) fechaCierre = fechaInstParsed;
-
-            if (id && baja) {
-                const valorAnt = parseNum(getFieldValue(REC_INSTRUMENTO, id, 'custrecord_sdb_extinst_valor_actual')) || 0;
-                const ctaInst = getFieldValue(REC_INSTRUMENTO, id, 'custrecord_sdb_extinst_cta_contable');
-                record.submitFields({ type: REC_INSTRUMENTO, id, values: { isinactive: true, custrecord_sdb_extinst_valor_actual: 0 } });
-                // Baja total → devolver el valor anterior completo al cash de la misma moneda.
-                if (valorAnt > 0) {
-                    const cashIdFondeo = findCashByComitenteMoneda(comitenteId, moneda);
-                    if (cashIdFondeo) _aplicarACash(cashIdFondeo, valorAnt);
-                    else errores.push(`Instrumento ${id}: baja sin cash en esa moneda; no se pudo devolver ${valorAnt}.`);
-                }
-                jeLines.push({ kind: 'inst_baja', cta: ctaInst, ctaContra: CUENTA_INTERESES_INVERSIONES, monto: valorAnt, instId: id, moneda, tc });
-                cambios.bajas++;
-                continue;
-            }
-
-            if (id && valor !== null) {
-                const valorAnt = parseNum(getFieldValue(REC_INSTRUMENTO, id, 'custrecord_sdb_extinst_valor_actual')) || 0;
-                const dif = parseFloat((valor - valorAnt).toFixed(2));
-                if (dif !== 0) {
-                    const labelInst = nombre || `Instrumento ${id}`;
-                    const cashIdFondeo = findCashByComitenteMoneda(comitenteId, moneda);
-                    // Escenario 2: si el valor sube, descontar la diferencia del cash (validando que alcance).
-                    if (dif > 0) {
-                        if (!cashIdFondeo) {
-                            errores.push(`"${labelInst}": no hay cash en esa moneda para descontar la diferencia; no se actualizó.`);
-                            continue;
-                        }
-                        if (dif > _saldoCash(cashIdFondeo)) {
-                            errores.push(`"${labelInst}": la diferencia (${dif}) supera el saldo de cash disponible (${_saldoCash(cashIdFondeo)}) en esa moneda; no se actualizó.`);
-                            continue;
-                        }
-                    }
-                    const ctaInst = getFieldValue(REC_INSTRUMENTO, id, 'custrecord_sdb_extinst_cta_contable');
-                    const ctaRes = getCtaResultadoTipo(tipo);
-                    record.submitFields({
-                        type: REC_INSTRUMENTO, id,
-                        values: {
-                            custrecord_sdb_extinst_valor_actual: valor,
-                            custrecord_sdb_extinst_cantidad: cant !== null ? cant : '',
-                            custrecord_sdb_extinst_fecha_actual: parseDate(fecha),
-                            custrecord_sdb_extinst_tc: tc || ''
-                        }
-                    });
-                    // Impacto en cash: sube → debita la diferencia; baja → acredita |diferencia|.
-                    if (cashIdFondeo) _aplicarACash(cashIdFondeo, -dif);
-                    else errores.push(`"${labelInst}": no hay cash en esa moneda; no se pudo devolver la diferencia (${Math.abs(dif)}).`);
-                    jeLines.push({ kind: 'inst_update', cta: ctaInst, ctaContra: ctaRes, monto: dif, instId: id, moneda, tc });
-                    cambios.updates++;
-                }
-                continue;
-            }
-
-            if (!id && valor !== null && valor !== 0 && nombre) {
-                // Escenario 1: el alta se fondea con el cash de la misma moneda de la cuenta comitente.
-                const cashIdFondeo = findCashByComitenteMoneda(comitenteId, moneda);
-                if (!cashIdFondeo) {
-                    errores.push(`"${nombre}": no hay cash en esa moneda para la cuenta comitente; no se registró.`);
-                    continue;
-                }
-                if (valor > _saldoCash(cashIdFondeo)) {
-                    errores.push(`"${nombre}": el valor (${valor}) supera el saldo de cash disponible (${_saldoCash(cashIdFondeo)}) en esa moneda; no se registró.`);
-                    continue;
-                }
-
-                const nuevo = record.create({ type: REC_INSTRUMENTO });
-                nuevo.setValue('name', nombre);
-                nuevo.setValue('custrecord_sdb_extinst_comitente', comitenteId);
-                nuevo.setValue('custrecord_sdb_extinst_isin', isin || '');
-                nuevo.setValue('custrecord_sdb_extinst_tipo', tipo);
-                if (subtipo) nuevo.setValue('custrecord_sdb_extinst_subtipo', subtipo);
-                nuevo.setValue('custrecord_sdb_extinst_moneda', moneda);
-                nuevo.setValue('custrecord_sdb_extinst_cta_contable', cta);
-                if (cant !== null) nuevo.setValue('custrecord_sdb_extinst_cantidad', cant);
-                nuevo.setValue('custrecord_sdb_extinst_valor_actual', valor);
-                nuevo.setValue('custrecord_sdb_extinst_fecha_actual', parseDate(fecha));
-                if (tc) nuevo.setValue('custrecord_sdb_extinst_tc', tc);
-                const nuevoInstId = nuevo.save();
-
-                // Descontar el valor del cash de fondeo (se persiste al final del proceso).
-                _aplicarACash(cashIdFondeo, -valor);
-
-                jeLines.push({ kind: 'inst_alta', cta, ctaContra: CUENTA_INTERESES_INVERSIONES, monto: valor, instId: nuevoInstId, moneda, tc });
-                cambios.altas++;
+            try { procesarFilaInstrumento(i); } catch (error) {
+                errores.push(`Instrumento fila ${i}: ${error.message}`);
+                log.error('procesarFilaInstrumento', error.message);
             }
         }
 
-        // Persistir el descuento de saldo en los cash de fondeo (Escenario 1).
+        // Persistir el saldo de cash ajustado por instrumentos.
         Object.keys(cashAActualizar).forEach(cashId => {
             try {
-                record.submitFields({ type: REC_CASH, id: cashId, values: { custrecord_sdb_extcash_saldo_actual: cashAActualizar[cashId] } });
-            } catch (e) {
-                errores.push(`No se pudo actualizar el saldo del cash ${cashId}: ${e.message}`);
+                record.submitFields({ type: EXT_CASH.RECORD_TYPE, id: cashId, values: { [EXT_CASH.SALDO_ACTUAL]: cashAActualizar[cashId] } });
+            } catch (error) {
+                errores.push(`No se pudo actualizar el saldo del cash ${cashId}: ${error.message}`);
             }
         });
 
-        let jeUrls = [];
         let jeSkippedMsg = '';
+        let jeUrls = [];
         if (jeLines.length > 0) {
             const jeResult = crearJournalEntry(jeLines, comitenteId, fechaCierre);
             jeUrls = jeResult.urls || [];
-            if (jeResult.skipped > 0) {
-                jeSkippedMsg = ` ${jeResult.skipped} línea(s) sin contrapartida — registrar JE manualmente.`;
-            }
+            if (jeResult.skipped > 0) jeSkippedMsg = ` ${jeResult.skipped} línea(s) sin contrapartida — registrar JE manualmente.`;
         }
 
-        let msg = `Procesado. Altas: ${cambios.altas} · Updates: ${cambios.updates} · Bajas: ${cambios.bajas}.${jeSkippedMsg}`;
+        let msg = `Procesado. Altas: ${cambios.altas} · Updates: ${cambios.updates} · Bajas: ${cambios.bajas} · Transferencias: ${cambios.transferencias}.${jeSkippedMsg}`;
         if (errores.length) msg += ` <span style="color:#c62828;">⚠ ${escapeHtml(errores.join(' | '))}</span>`;
         if (jeUrls.length) {
             const links = jeUrls.map((u, i) => `<a href="${u}" target="_blank">Ver JE${jeUrls.length > 1 ? ' ' + (i + 1) : ''}</a>`).join(' · ');
             msg += ` ${links}`;
         }
         return msg;
+
+        // ── Handlers por fila (closures sobre el estado del cierre) ──
+        function procesarFilaCash(i) {
+            const id = request.parameters[`cash_id_${i}`] || '';
+            const moneda = request.parameters[`cash_moneda_${i}`];
+            const cta = request.parameters[`cash_cta_${i}`];
+            const ctaContra = request.parameters[`cash_contra_${i}`];
+            const saldoIn = parseNum(request.parameters[`cash_saldo_${i}`]);
+            const fecha = request.parameters[`cash_fecha_${i}`];
+            const tc = parseNum(request.parameters[`cash_tc_${i}`]);
+            const baja = _esBaja(request.parameters[`cash_baja_${i}`]);
+            _trackFecha(fecha);
+
+            // Baja: queda en cero; se desactiva solo si NO hay instrumentos vivos en esa moneda.
+            if (id && baja) {
+                const c = cashById[id];
+                const saldoAnt = c ? (parseNum(c.saldoActual) || 0) : 0;
+                const hayInstrumentos = _hayInstrumentoEnMoneda(moneda);
+                const values = { [EXT_CASH.SALDO_ACTUAL]: 0 };
+                if (!hayInstrumentos) {
+                    values.isinactive = true;
+                    if (cashByMoneda[String(moneda)] === id) delete cashByMoneda[String(moneda)];
+                }
+                record.submitFields({ type: EXT_CASH.RECORD_TYPE, id, values });
+                saldoDisp[id] = 0;
+                jeLines.push({ kind: 'cash_baja', cta: c ? c.cta : '', ctaContra, monto: saldoAnt, cashId: id, moneda, tc });
+                cambios.bajas++;
+                return;
+            }
+
+            // Update de saldo
+            if (id && saldoIn !== null) {
+                const c = cashById[id];
+                const saldoAnt = c ? (parseNum(c.saldoActual) || 0) : 0;
+                const dif = parseFloat((saldoIn - saldoAnt).toFixed(2));
+                saldoDisp[id] = saldoIn;     // que el fondeo de instrumentos vea el saldo nuevo
+                if (dif !== 0) {
+                    record.submitFields({
+                        type: EXT_CASH.RECORD_TYPE, id,
+                        values: { [EXT_CASH.SALDO_ACTUAL]: saldoIn, [EXT_CASH.FECHA_ACTUAL]: parseDate(fecha), [EXT_CASH.TC]: tc || '' }
+                    });
+                    // Contrapartida del update: la Cuenta Diferencia de Cambio del cash; si el record no
+                    // la tiene cargada, se usa la Cuenta Banco de la fila (la maestra) como fallback.
+                    const contraUpdate = (c && c.ctaDifCambio) ? c.ctaDifCambio : ctaContra;
+                    jeLines.push({ kind: 'cash_update', cta, ctaContra: contraUpdate, monto: dif, cashId: id, moneda, tc });
+                    cambios.updates++;
+                }
+                return;
+            }
+
+            // Alta
+            if (!id && saldoIn !== null && saldoIn !== 0) {
+                const nuevo = record.create({ type: EXT_CASH.RECORD_TYPE });
+                nuevo.setValue('name', buildCashName(comitenteId, moneda));
+                nuevo.setValue(EXT_CASH.COMITENTE, comitenteId);
+                nuevo.setValue(EXT_CASH.MONEDA, moneda);
+                nuevo.setValue(EXT_CASH.CTA_CONTABLE, cta);
+                nuevo.setValue(EXT_CASH.SALDO_ACTUAL, saldoIn);
+                nuevo.setValue(EXT_CASH.FECHA_ACTUAL, parseDate(fecha));
+                if (tc) nuevo.setValue(EXT_CASH.TC, tc);
+                const nuevoCashId = nuevo.save();
+                // Registrar en mapas para que un instrumento de la misma moneda pueda fondearse.
+                cashById[nuevoCashId] = { id: nuevoCashId, moneda, cta, ctaDifCambio: '', saldoActual: saldoIn };
+                if (!(String(moneda) in cashByMoneda)) cashByMoneda[String(moneda)] = nuevoCashId;
+                saldoDisp[nuevoCashId] = saldoIn;
+                jeLines.push({ kind: 'cash_alta', cta, ctaContra, monto: saldoIn, cashId: nuevoCashId, moneda, tc });
+                cambios.altas++;
+            }
+        }
+
+        function procesarFilaInstrumento(i) {
+            const id = request.parameters[`inst_id_${i}`] || '';
+            const nombre = request.parameters[`inst_nombre_${i}`];
+            const isin = request.parameters[`inst_isin_${i}`];
+            const tipo = request.parameters[`inst_tipo_${i}`];
+            const subtipo = request.parameters[`inst_subtipo_${i}`];
+            const moneda = request.parameters[`inst_moneda_${i}`];
+            const cant = parseNum(request.parameters[`inst_cant_${i}`]);
+            const valor = parseNum(request.parameters[`inst_valor_${i}`]);
+            const fecha = request.parameters[`inst_fecha_${i}`];
+            const tc = parseNum(request.parameters[`inst_tc_${i}`]);
+            const baja = _esBaja(request.parameters[`inst_baja_${i}`]);
+            _trackFecha(fecha);
+
+            // Baja total → devolver el valor anterior completo al cash de la misma moneda.
+            if (id && baja) {
+                const x = instById[id];
+                const valorAnt = x ? (parseNum(x.valorActual) || 0) : 0;
+                record.submitFields({ type: EXT_INSTRUMENTO.RECORD_TYPE, id, values: { isinactive: true, [EXT_INSTRUMENTO.VALOR_ACTUAL]: 0 } });
+                if (valorAnt > 0) {
+                    const cashId = _cashIdDeMoneda(moneda);
+                    if (cashId) _aplicarACash(cashId, valorAnt);
+                    else errores.push(`Instrumento ${id}: baja sin cash en esa moneda; no se pudo devolver ${valorAnt}.`);
+                }
+                jeLines.push({ kind: 'inst_baja', cta: ctaCuentaByTipo[tipo] || (x ? x.cta : ''), ctaContra: GLOBALS.CTA_INTERESES_INVERSIONES, monto: valorAnt, instId: id, moneda, tc });
+                cambios.bajas++;
+                return;
+            }
+
+            // Update de valor y/o cantidad
+            if (id && (valor !== null || cant !== null)) {
+                const x = instById[id];
+                const valorAnt = x ? (parseNum(x.valorActual) || 0) : 0;
+                const dif = valor !== null ? parseFloat((valor - valorAnt).toFixed(2)) : 0;
+                const labelInst = nombre || `Instrumento ${id}`;
+                const cashId = _cashIdDeMoneda(moneda);
+
+                // Si el valor sube, validar que el cash alcance ANTES de tocar el record.
+                if (dif > 0) {
+                    if (!cashId) { errores.push(`"${labelInst}": no hay cash en esa moneda para descontar la diferencia; no se actualizó.`); return; }
+                    if (dif > _saldoCash(cashId)) {
+                        errores.push(`"${labelInst}": la diferencia (${dif}) supera el saldo de cash disponible (${_saldoCash(cashId)}) en esa moneda; no se actualizó.`);
+                        return;
+                    }
+                }
+
+                const values = { [EXT_INSTRUMENTO.FECHA_ACTUAL]: parseDate(fecha), [EXT_INSTRUMENTO.TC]: tc || '' };
+                if (valor !== null) values[EXT_INSTRUMENTO.VALOR_ACTUAL] = valor;
+                if (cant !== null) values[EXT_INSTRUMENTO.CANTIDAD] = cant;
+                record.submitFields({ type: EXT_INSTRUMENTO.RECORD_TYPE, id, values });
+
+                // Impacto en cash y JE solo si cambió el valor (sube → debita; baja → acredita).
+                if (dif !== 0) {
+                    if (cashId) _aplicarACash(cashId, -dif);
+                    else errores.push(`"${labelInst}": no hay cash en esa moneda; no se pudo devolver la diferencia (${Math.abs(dif)}).`);
+                    jeLines.push({ kind: 'inst_update', cta: ctaCuentaByTipo[tipo] || (x ? x.cta : ''), ctaContra: ctaResByTipo[tipo] || '', monto: dif, instId: id, moneda, tc });
+                }
+                cambios.updates++;
+                return;
+            }
+
+            // Alta → fondeada con el cash de la misma moneda. La cuenta contable sale del tipo.
+            if (!id && valor !== null && valor !== 0 && nombre) {
+                const cta = ctaCuentaByTipo[tipo] || '';
+                if (!cta) { errores.push(`"${nombre}": el tipo de instrumento no tiene cuenta contable configurada; no se registró.`); return; }
+                const cashId = _cashIdDeMoneda(moneda);
+                if (!cashId) { errores.push(`"${nombre}": no hay cash en esa moneda para la cuenta comitente; no se registró.`); return; }
+                if (valor > _saldoCash(cashId)) {
+                    errores.push(`"${nombre}": el valor (${valor}) supera el saldo de cash disponible (${_saldoCash(cashId)}) en esa moneda; no se registró.`);
+                    return;
+                }
+                const nuevo = record.create({ type: EXT_INSTRUMENTO.RECORD_TYPE });
+                nuevo.setValue('name', nombre);
+                nuevo.setValue(EXT_INSTRUMENTO.COMITENTE, comitenteId);
+                nuevo.setValue(EXT_INSTRUMENTO.ISIN, isin || '');
+                nuevo.setValue(EXT_INSTRUMENTO.TIPO, tipo);
+                if (subtipo) nuevo.setValue(EXT_INSTRUMENTO.SUBTIPO, subtipo);
+                nuevo.setValue(EXT_INSTRUMENTO.MONEDA, moneda);
+                nuevo.setValue(EXT_INSTRUMENTO.CTA_CONTABLE, cta);
+                if (cant !== null) nuevo.setValue(EXT_INSTRUMENTO.CANTIDAD, cant);
+                nuevo.setValue(EXT_INSTRUMENTO.VALOR_ACTUAL, valor);
+                nuevo.setValue(EXT_INSTRUMENTO.FECHA_ACTUAL, parseDate(fecha));
+                if (tc) nuevo.setValue(EXT_INSTRUMENTO.TC, tc);
+                const nuevoInstId = nuevo.save();
+                _aplicarACash(cashId, -valor);
+                monedasConInst[String(moneda)] = true;
+                jeLines.push({ kind: 'inst_alta', cta, ctaContra: GLOBALS.CTA_INTERESES_INVERSIONES, monto: valor, instId: nuevoInstId, moneda, tc });
+                cambios.altas++;
+            }
+        }
+
+        // Transferencia entre cash existentes. El origen puede ser de OTRO comitente; el destino siempre
+        // es del comitente seleccionado. NO genera JE (decisión de negocio): solo descuenta el monto del
+        // origen y acredita el equivalente convertido en el destino. El monto destino se recalcula acá
+        // (no se confía en el valor de solo lectura del cliente).
+        function procesarFilaTransferencia(i) {
+            const origenId = request.parameters[`transf_origen_${i}`] || '';
+            const destId = request.parameters[`transf_destino_${i}`] || '';
+            const monto = parseNum(request.parameters[`transf_monto_${i}`]);
+            const fecha = request.parameters[`transf_fecha_${i}`];
+
+            // Fila vacía (agregada pero no completada): se ignora sin error.
+            if (!origenId && !destId && monto === null) return;
+            if (!origenId || !destId) { errores.push(`Transferencia fila ${i}: falta cuenta origen o destino.`); return; }
+            if (origenId === destId) { errores.push(`Transferencia fila ${i}: origen y destino son la misma cuenta.`); return; }
+            if (monto === null || monto <= 0) { errores.push(`Transferencia fila ${i}: el monto debe ser mayor a cero.`); return; }
+
+            // Origen: cualquier comitente. Destino: debe ser del comitente seleccionado (está en cashById).
+            const cOrigen = cashByIdAll[origenId] || cashById[origenId];
+            const cDest = cashById[destId];
+            if (!cOrigen) { errores.push(`Transferencia fila ${i}: la cuenta origen no existe o está inactiva.`); return; }
+            if (!cDest) { errores.push(`Transferencia fila ${i}: el destino debe ser una cuenta de cash del comitente seleccionado.`); return; }
+
+            _trackFecha(fecha);
+            const { tcOrigen, tcDestino, montoDestino } = _calcularTransferencia(cOrigen.moneda, cDest.moneda, monto, parseDate(fecha) || new Date());
+            if (!(tcOrigen > 0) || !(tcDestino > 0) || montoDestino <= 0) {
+                errores.push(`Transferencia fila ${i}: no se pudo calcular el tipo de cambio a la fecha indicada.`);
+                return;
+            }
+            if (monto > _saldoCash(origenId)) {
+                errores.push(`Transferencia fila ${i}: el monto (${monto}) supera el saldo disponible (${_saldoCash(origenId)}) de la cuenta origen.`);
+                return;
+            }
+
+            _aplicarACash(origenId, -monto);
+            _aplicarACash(destId, montoDestino);
+            cambios.transferencias++;
+        }
     }
 
     // ─────────────────────────── JE ───────────────────────────────────
     /**
-     * TODO: completar con subsidiary, currency y validaciones reales.
-     * Por ahora arma un JE básico con las líneas crudas. Cada `kind` define el sentido:
-     *   inst_update / cash_update → línea cta (D/H según signo de dif) + línea ctaContra (inverso)
-     *   inst_alta  → D cta. Para contrapartida buscar cash del mismo comitente en misma moneda.
-     *   inst_baja  → H cta. Misma lógica de contrapartida.
-     *   cash_alta  → D cta. Contrapartida queda pendiente (ingreso externo) — generar línea
-     *                contra cuenta transitoria de transferencias del exterior.
-     *   cash_baja  → H cta. Idem inversa.
+     * Arma el JE consolidado del cierre. Un JE de NetSuite es mono-moneda, así que se agrupa por
+     * moneda y se genera un JE por cada una. Cada `kind` define el sentido D/H de la línea:
+     *   inst_update / cash_update → cta (D/H según signo de la dif) + ctaContra (inverso)
+     *   inst_alta / cash_alta     → D cta / H ctaContra
+     *   inst_baja / cash_baja     → H cta / D ctaContra
+     * Las líneas sin cta o ctaContra se saltean y se reportan para registro manual.
      */
     function crearJournalEntry(lines, comitenteId, fechaCierre) {
-        // Cada línea debe traer cta + ctaContra; las que no, se saltean
         const lineasValidas = [];
         let skipped = 0;
-        lines.forEach(l => {
-            if (!l.cta || !l.ctaContra) { skipped++; return; }
-            lineasValidas.push(l);
-        });
+        lines.forEach(l => { if (!l.cta || !l.ctaContra) skipped++; else lineasValidas.push(l); });
+        if (lineasValidas.length === 0) return { urls: [], skipped };
 
-        if (lineasValidas.length === 0) {
-            return { urls: [], skipped };
-        }
-
-        // Un JE de NetSuite es mono-moneda: agrupo por moneda y genero un JE por cada una.
         const grupos = {};
-        lineasValidas.forEach(l => {
-            const m = String(l.moneda || '');
-            (grupos[m] = grupos[m] || []).push(l);
-        });
+        lineasValidas.forEach(l => { const m = String(l.moneda || ''); (grupos[m] = grupos[m] || []).push(l); });
 
         const urls = [];
         Object.keys(grupos).forEach(monedaId => {
             const grupo = grupos[monedaId];
             const je = record.create({ type: record.Type.JOURNAL_ENTRY, isDynamic: true });
-            je.setValue({ fieldId: 'subsidiary', value: SUBSIDIARY_ID });
+            je.setValue({ fieldId: 'subsidiary', value: GLOBALS.SUBSIDIARY_ID });
             je.setValue({ fieldId: 'trandate', value: fechaCierre || new Date() });
             je.setValue({ fieldId: 'memo', value: `Cierre Exterior - Cta. Comitente ${comitenteId}` });
-            if (comitenteId) je.setValue({ fieldId: 'custbody_sdb_inv_ext_comitente', value: comitenteId });
+            if (comitenteId) je.setValue({ fieldId: GLOBALS.JE_BODY_COMITENTE, value: comitenteId });
 
-            // currency + exchangerate VAN ÚLTIMOS: si se setea trandate DESPUÉS del exchangerate,
+            // currency + exchangerate VAN ÚLTIMOS: si trandate se setea DESPUÉS del rate,
             // NetSuite re-sourcea el rate por la fecha y pisa el TC manual de la fila.
-            if (monedaId && monedaId !== BASE_CURRENCY_ID) {
+            if (monedaId && monedaId !== GLOBALS.BASE_CURRENCY_ID) {
                 je.setValue({ fieldId: 'currency', value: monedaId });
                 const tc = _tcDelGrupo(grupo);
                 if (tc > 0) je.setValue({ fieldId: 'exchangerate', value: tc });
@@ -826,23 +1047,8 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
                 const dirCta = (l.kind === 'inst_update' || l.kind === 'cash_update')
                     ? (l.monto > 0 ? 'debit' : 'credit')
                     : ((l.kind === 'inst_alta' || l.kind === 'cash_alta') ? 'debit' : 'credit');
-
-                je.selectNewLine({ sublistId: 'line' });
-                je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'account', value: l.cta });
-                je.setCurrentSublistValue({ sublistId: 'line', fieldId: dirCta, value: monto });
-                je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'memo', value: l.kind });
-                if (l.instId) je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'custcol_sdb_inv_ext_instrumento', value: l.instId });
-                if (l.cashId) je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'custcol_sdb_inv_ext_cash', value: l.cashId });
-                je.commitLine({ sublistId: 'line' });
-
-                const dirContra = dirCta === 'debit' ? 'credit' : 'debit';
-                je.selectNewLine({ sublistId: 'line' });
-                je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'account', value: l.ctaContra });
-                je.setCurrentSublistValue({ sublistId: 'line', fieldId: dirContra, value: monto });
-                je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'memo', value: l.kind + ' (contra)' });
-                if (l.instId) je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'custcol_sdb_inv_ext_instrumento', value: l.instId });
-                if (l.cashId) je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'custcol_sdb_inv_ext_cash', value: l.cashId });
-                je.commitLine({ sublistId: 'line' });
+                _jeLinea(je, l.cta, dirCta, monto, l.kind, l);
+                _jeLinea(je, l.ctaContra, dirCta === 'debit' ? 'credit' : 'debit', monto, l.kind + ' (contra)', l);
             });
 
             const id = je.save({ enableSourcing: true, ignoreMandatoryFields: false });
@@ -850,6 +1056,16 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
         });
 
         return { urls: urls, skipped: skipped };
+    }
+
+    function _jeLinea(je, cuenta, dir, monto, memo, l) {
+        je.selectNewLine({ sublistId: 'line' });
+        je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'account', value: cuenta });
+        je.setCurrentSublistValue({ sublistId: 'line', fieldId: dir, value: monto });
+        je.setCurrentSublistValue({ sublistId: 'line', fieldId: 'memo', value: memo });
+        if (l.instId) je.setCurrentSublistValue({ sublistId: 'line', fieldId: GLOBALS.JE_COL_INSTRUMENTO, value: l.instId });
+        if (l.cashId) je.setCurrentSublistValue({ sublistId: 'line', fieldId: GLOBALS.JE_COL_CASH, value: l.cashId });
+        je.commitLine({ sublistId: 'line' });
     }
 
     function _tcDelGrupo(grupo) {
@@ -860,72 +1076,19 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
         return 0;
     }
 
-    function findCashByComitenteMoneda(comitenteId, monedaId) {
-        if (!comitenteId || !monedaId) return '';
-        let id = '';
-        search.create({
-            type: REC_CASH,
-            filters: [
-                ['custrecord_sdb_extcash_comitente', 'anyof', comitenteId],
-                'AND', ['custrecord_sdb_extcash_moneda', 'anyof', monedaId],
-                'AND', ['isinactive', 'is', 'F']
-            ],
-            columns: ['internalid']
-        }).run().each(r => { id = r.getValue('internalid'); return false; });
-        return id;
-    }
-
-    // ¿Hay al menos un instrumento activo de esa cuenta comitente en esa moneda?
-    function existeInstrumentoActivoEnMoneda(comitenteId, monedaId) {
-        if (!comitenteId || !monedaId) return false;
-        let existe = false;
-        search.create({
-            type: REC_INSTRUMENTO,
-            filters: [
-                ['custrecord_sdb_extinst_comitente', 'anyof', comitenteId],
-                'AND', ['custrecord_sdb_extinst_moneda', 'anyof', monedaId],
-                'AND', ['isinactive', 'is', 'F']
-            ],
-            columns: ['internalid']
-        }).run().each(() => { existe = true; return false; });
-        return existe;
-    }
-
-    function getSubsidiaryDeAccount(accountId) {
-        if (!accountId) return '';
-        try {
-            const r = search.lookupFields({ type: 'account', id: accountId, columns: ['subsidiary'] });
-            const v = r.subsidiary;
-            if (Array.isArray(v) && v.length) return v[0].value;
-        } catch (e) { /* noop */ }
-        return '';
-    }
-
     // ─────────────────────────── HELPERS ──────────────────────────────
-    function getFieldValue(type, id, field) {
-        const r = search.lookupFields({ type, id, columns: [field] });
-        const v = r[field];
-        if (Array.isArray(v)) return v.length ? v[0].value : '';
-        return v || '';
-    }
-
     function buildCashName(comitenteId, monedaId) {
         let comNombre = `Cta ${comitenteId}`;
         let monSimbolo = String(monedaId || '');
         try {
-            const c = search.lookupFields({ type: REC_COMITENTE, id: comitenteId, columns: ['name'] });
+            const c = search.lookupFields({ type: EXT_COMITENTE.RECORD_TYPE, id: comitenteId, columns: ['name'] });
             if (c && c.name) comNombre = c.name;
-        } catch (e) { /* noop */ }
+        } catch (error) { /* noop */ }
         try {
             const m = search.lookupFields({ type: 'currency', id: monedaId, columns: ['symbol', 'name'] });
             if (m && (m.symbol || m.name)) monSimbolo = m.symbol || m.name;
-        } catch (e) { /* noop */ }
+        } catch (error) { /* noop */ }
         return `${comNombre} - ${monSimbolo}`;
-    }
-
-    function getCtaResultadoTipo(tipoId) {
-        if (!tipoId) return '';
-        return getFieldValue(REC_TIPO, tipoId, 'custrecord_sdb_exttipo_cta_resultado');
     }
 
     function parseNum(s) {
@@ -934,11 +1097,16 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
         return isNaN(n) ? null : n;
     }
 
+    // Parsea 'yyyy-mm-dd' como fecha LOCAL (evita el corrimiento de día por UTC). null si es inválida/vacía.
     function parseDate(s) {
         if (!s) return null;
+        const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (m) return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
         const d = new Date(s);
-        return isNaN(d.getTime()) ? null : d;
+        return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate());
     }
+
+    function _esBaja(v) { return v === 'T' || v === 'on' || v === true; }
 
     function fmt(n) {
         if (n === null || n === undefined || n === '') return '';
@@ -958,44 +1126,67 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/runtime', 'N/log', 'N/ur
             + `<input type="hidden" name="${name}" value="${escapeHtml(selectedId || '')}" />`;
     }
 
-    function selectServerHtml(name, opts, selectedId) {
-        const sel = String(selectedId || '');
-        let s = `<select name="${name}"><option value=""></option>`;
-        opts.forEach(o => {
-            const isSel = String(o.id) === sel ? ' selected' : '';
-            s += `<option value="${escapeHtml(o.id)}"${isSel}>${escapeHtml(o.name)}</option>`;
-        });
-        return s + '</select>';
-    }
-
     function escapeHtml(s) {
         if (s === null || s === undefined) return '';
         return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
-    // TC de (moneda → ARS) a una fecha. Devuelve 1 si es la moneda base o si falla el lookup.
+    // TC (moneda → ARS) desde las cotizaciones BNA (customrecord_sdb_loc_ar_tc_bna) a una fecha.
+    // Filtros: tipo de cotización = GLOBALS.TC_BNA_TIPO, moneda = la de la fila, fecha <= la dada.
+    // Se toma la cotización más reciente que no supere la fecha (fecha DESC); si hay varias el
+    // mismo día, la última modificada (lastmodified DESC). Ej: para el 24 sin cotización, usa la del 23.
+    // Devuelve 1 para la moneda base; null si no hay cotización o falla (el TC queda vacío para cargar a mano).
     function _tipoCambio(monedaId, fecha) {
-        if (!monedaId || String(monedaId) === BASE_CURRENCY_ID) return 1;
+        if (!monedaId || String(monedaId) === GLOBALS.BASE_CURRENCY_ID) return 1;
+        if (!fecha) return null;
         try {
-            const rate = currency.exchangeRate({
-                source: monedaId,
-                target: BASE_CURRENCY_ID,
-                date: fecha || new Date()
-            });
-            return rate > 0 ? rate : 1;
-        } catch (e) {
-            log.error('_tipoCambio', `moneda=${monedaId} fecha=${fecha} err=${e.message}`);
-            return 1;
+            const fechaStr = format.format({ value: fecha, type: format.Type.DATE });
+            const filas = search.create({
+                type: TC_BNA.RECORD_TYPE,
+                filters: [
+                    [TC_BNA.TIPO, 'anyof', GLOBALS.TC_BNA_TIPO],
+                    'AND', [TC_BNA.MONEDA, 'anyof', monedaId],
+                    'AND', [TC_BNA.FECHA, 'onorbefore', fechaStr]
+                ],
+                columns: [
+                    search.createColumn({ name: TC_BNA.TASA_COMPRA }),
+                    search.createColumn({ name: TC_BNA.FECHA, sort: search.Sort.DESC }),
+                    search.createColumn({ name: 'lastmodified', sort: search.Sort.DESC })
+                ]
+            }).run().getRange({ start: 0, end: 1 });
+            if (filas.length) {
+                const rate = parseFloat(filas[0].getValue({ name: TC_BNA.TASA_COMPRA }));
+                if (rate > 0) return rate;
+            }
+            return null;
+        } catch (error) {
+            log.error('_tipoCambio', `moneda=${monedaId} fecha=${fecha} err=${error.message}`);
+            return null;
         }
     }
 
-    // Fecha de hoy como 'yyyy-mm-dd' (local), para usar como default en los inputs date.
+    // Convierte un monto de monedaOrigen a monedaDestino con el TC cruzado vía la base (ARS):
+    //   montoDestino = monto × (origen→ARS) / (destino→ARS)
+    // Misma moneda → cross = 1 (los _tipoCambio se cancelan). Fórmula única usada en el preview y en el POST.
+    function _calcularTransferencia(monedaOrigen, monedaDestino, monto, fecha) {
+        const tcOrigen = _tipoCambio(monedaOrigen, fecha);
+        const tcDestino = _tipoCambio(monedaDestino, fecha);
+        const m = parseFloat(monto) || 0;
+        const montoDestino = tcDestino > 0 ? parseFloat((m * tcOrigen / tcDestino).toFixed(2)) : 0;
+        return { tcOrigen, tcDestino, montoDestino };
+    }
+
+    // El TC siempre se muestra con 4 decimales (requerimiento PM). Ej: 1000.5 → "1000.5000".
+    function _fmtTc(n) {
+        const v = parseFloat(n);
+        return isFinite(v) ? v.toFixed(4) : '';
+    }
+
     function _hoyIso() {
         const d = new Date();
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
 
-    // Parsea 'yyyy-mm-dd' como fecha local (evita el corrimiento de día por UTC).
     function _parseTcDate(s) {
         const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})$/);
         if (m) return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));

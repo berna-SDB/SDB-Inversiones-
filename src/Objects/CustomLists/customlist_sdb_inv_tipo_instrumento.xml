@@ -15,10 +15,10 @@
       <isinactive>F</isinactive>
       <value>Fondo de Inversión</value>
     </customvalue>
-    <customvalue scriptid="val_bono">
-      <abbreviation>B</abbreviation>
+    <customvalue scriptid="val_1051355_6476537_sb1_845">
+      <abbreviation></abbreviation>
       <isinactive>F</isinactive>
-      <value>Bono</value>
+      <value>Exterior</value>
     </customvalue>
     <customvalue scriptid="val_acc">
       <abbreviation>A</abbreviation>
@@ -30,10 +30,10 @@
       <isinactive>F</isinactive>
       <value>Renta Variable</value>
     </customvalue>
-    <customvalue scriptid="val_1051355_6476537_sb1_845">
-      <abbreviation></abbreviation>
+    <customvalue scriptid="val_bono">
+      <abbreviation>B</abbreviation>
       <isinactive>F</isinactive>
-      <value>Exterior</value>
+      <value>Bono</value>
     </customvalue>
   </customvalues>
 </customlist>

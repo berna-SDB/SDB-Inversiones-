@@ -99,6 +99,9 @@
       <allpartners>T</allpartners>
       <allroles>T</allroles>
       <audslctrole></audslctrole>
+      <custscript_sdb_rev_sl_cta_dif_cambio></custscript_sdb_rev_sl_cta_dif_cambio>
+      <custscript_sdb_rev_sl_cta_ganancia>[ACCOUNT_SPECIFIC_VALUE]</custscript_sdb_rev_sl_cta_ganancia>
+      <custscript_sdb_rev_sl_cta_perdida>[ACCOUNT_SPECIFIC_VALUE]</custscript_sdb_rev_sl_cta_perdida>
       <eventtype></eventtype>
       <isdeployed>T</isdeployed>
       <isonline>F</isonline>
