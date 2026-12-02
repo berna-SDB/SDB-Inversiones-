@@ -601,6 +601,56 @@
           <sameRowAsPrevious>F</sameRowAsPrevious>
           <quickAdd>F</quickAdd>
         </field>
+        <field>
+          <id>[scriptid=customrecord_sdb_inv_maestro.custrecord_sdb_inv_subtipo_exterior]</id>
+          <label>Subtipo Exterior</label>
+          <visible>T</visible>
+          <mandatory>F</mandatory>
+          <displayType>NORMAL</displayType>
+          <columnBreak>F</columnBreak>
+          <sameRowAsPrevious>F</sameRowAsPrevious>
+          <quickAdd>F</quickAdd>
+        </field>
+        <field>
+          <id>[scriptid=customrecord_sdb_inv_maestro.custrecord_sdb_inv_tipo_cambio]</id>
+          <label>Tipo de Cambio</label>
+          <visible>T</visible>
+          <mandatory>F</mandatory>
+          <displayType>NORMAL</displayType>
+          <columnBreak>F</columnBreak>
+          <sameRowAsPrevious>F</sameRowAsPrevious>
+          <quickAdd>F</quickAdd>
+        </field>
+        <field>
+          <id>[scriptid=customrecord_sdb_inv_maestro.custrecord_sdb_inv_monto_pesos]</id>
+          <label>Monto en Pesos</label>
+          <visible>T</visible>
+          <mandatory>F</mandatory>
+          <displayType>NORMAL</displayType>
+          <columnBreak>F</columnBreak>
+          <sameRowAsPrevious>F</sameRowAsPrevious>
+          <quickAdd>F</quickAdd>
+        </field>
+        <field>
+          <id>[scriptid=customrecord_sdb_inv_maestro.custrecord_sdb_inv_fecha_rescate]</id>
+          <label>Fecha de Rescate</label>
+          <visible>T</visible>
+          <mandatory>F</mandatory>
+          <displayType>NORMAL</displayType>
+          <columnBreak>F</columnBreak>
+          <sameRowAsPrevious>F</sameRowAsPrevious>
+          <quickAdd>F</quickAdd>
+        </field>
+        <field>
+          <id>[scriptid=customrecord_sdb_inv_maestro.custrecord_sdb_inv_periodo]</id>
+          <label>Período</label>
+          <visible>T</visible>
+          <mandatory>F</mandatory>
+          <displayType>NORMAL</displayType>
+          <columnBreak>F</columnBreak>
+          <sameRowAsPrevious>F</sameRowAsPrevious>
+          <quickAdd>F</quickAdd>
+        </field>
       </fields>
     </defaultFieldGroup>
   </mainFields>
@@ -758,18 +808,8 @@
         <visible>T</visible>
       </menuitem>
       <menuitem>
-        <id>MAKECOPY</id>
-        <label>Realizar copia</label>
-        <visible>T</visible>
-      </menuitem>
-      <menuitem>
-        <id>NEW</id>
-        <label>Nuevo</label>
-        <visible>T</visible>
-      </menuitem>
-      <menuitem>
-        <id>PRINT</id>
-        <label>Imprimir</label>
+        <id>SUBMITAS</id>
+        <label>Guardar como</label>
         <visible>T</visible>
       </menuitem>
       <menuitem>
@@ -788,8 +828,18 @@
         <visible>T</visible>
       </menuitem>
       <menuitem>
-        <id>SUBMITAS</id>
-        <label>Guardar como</label>
+        <id>PRINT</id>
+        <label>Imprimir</label>
+        <visible>T</visible>
+      </menuitem>
+      <menuitem>
+        <id>NEW</id>
+        <label>Nuevo</label>
+        <visible>T</visible>
+      </menuitem>
+      <menuitem>
+        <id>MAKECOPY</id>
+        <label>Realizar copia</label>
         <visible>T</visible>
       </menuitem>
     </menu>

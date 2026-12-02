@@ -2,4 +2,30 @@
   <center>BASIC</center>
   <centertab>[scriptid=custcentertab_sdb_inversiones]</centertab>
   <label>Listados</label>
+  <links>
+    <link>
+      <linklabel>Lista de Inversiones </linklabel>
+      <linkobject>[scriptid=custlink_sdb_inv_maestro]</linkobject>
+      <linktasktype>LINK</linktasktype>
+      <shortlist>F</shortlist>
+    </link>
+    <link>
+      <linklabel></linklabel>
+      <linkobject>[scriptid=custlink_sdb_inv_new_ext]</linkobject>
+      <linktasktype>LINK</linktasktype>
+      <shortlist>F</shortlist>
+    </link>
+    <link>
+      <linklabel></linklabel>
+      <linkobject>[scriptid=custlink_sdb_inv_new_pf]</linkobject>
+      <linktasktype>LINK</linktasktype>
+      <shortlist>F</shortlist>
+    </link>
+    <link>
+      <linklabel></linklabel>
+      <linkobject>[scriptid=custlink_sdb_inv_new_fci]</linkobject>
+      <linktasktype>LINK</linktasktype>
+      <shortlist>F</shortlist>
+    </link>
+  </links>
 </centercategory>

@@ -14,6 +14,7 @@
   <description>Registro de inversiones de tipo Acciones (comparte campos con el maestro)</description>
   <enabledle>T</enabledle>
   <enablekeywords>T</enablekeywords>
+  <enablemailmerge>F</enablemailmerge>
   <enablenametranslation>F</enablenametranslation>
   <enablenumbering>F</enablenumbering>
   <enableoptimisticlocking>T</enableoptimisticlocking>

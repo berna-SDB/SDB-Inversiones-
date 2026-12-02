@@ -38,6 +38,7 @@
   </scriptcustomfields>
   <scriptdeployments>
     <scriptdeployment scriptid="customdeploy_sdb_inv_revaluacion_ss">
+      <custscript_sdb_rev_cta_dif_cambio>[ACCOUNT_SPECIFIC_VALUE]</custscript_sdb_rev_cta_dif_cambio>
       <isdeployed>T</isdeployed>
       <loglevel>DEBUG</loglevel>
       <status>NOTSCHEDULED</status>

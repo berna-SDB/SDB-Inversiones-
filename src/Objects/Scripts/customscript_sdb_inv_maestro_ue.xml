@@ -128,6 +128,10 @@
       <allpartners>F</allpartners>
       <allroles>T</allroles>
       <audslctrole></audslctrole>
+      <custscript_sdb_inv_cta_banco>[ACCOUNT_SPECIFIC_VALUE]</custscript_sdb_inv_cta_banco>
+      <custscript_sdb_inv_cta_dif_cambio>[ACCOUNT_SPECIFIC_VALUE]</custscript_sdb_inv_cta_dif_cambio>
+      <custscript_sdb_inv_cta_rev_ganancia></custscript_sdb_inv_cta_rev_ganancia>
+      <custscript_sdb_inv_cta_rev_perdida></custscript_sdb_inv_cta_rev_perdida>
       <eventtype></eventtype>
       <executioncontext>ACTION|ADVANCEDREVREC|BANKCONNECTIVITY|BANKSTATEMENTPARSER|BUNDLEINSTALLATION|CLIENT|CONSOLRATEADJUSTOR|CSVIMPORT|CUSTOMGLLINES|CUSTOMMASSUPDATE|CUSTOMTOOL|DATASETBUILDER|DEBUGGER|EMAILCAPTURE|FICONNECTIVITY|FIPARSER|MAPREDUCE|OCRPLUGIN|OTHER|PAYMENTGATEWAY|PAYMENTPOSTBACK|PLATFORMEXTENSION|PORTLET|PROMOTIONS|RECORDACTION|RESTLET|RESTWEBSERVICES|SCHEDULED|SDFINSTALLATION|SHIPPINGPARTNERS|SUITELET|TAXCALCULATION|USEREVENT|USERINTERFACE|WEBSERVICES|WORKBOOKBUILDER|WORKFLOW</executioncontext>
       <isdeployed>T</isdeployed>

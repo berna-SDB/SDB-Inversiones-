@@ -15,11 +15,6 @@
       <isinactive>F</isinactive>
       <value>Bimensual</value>
     </customvalue>
-    <customvalue scriptid="val_trimestral">
-      <abbreviation>T</abbreviation>
-      <isinactive>F</isinactive>
-      <value>Trimestral</value>
-    </customvalue>
     <customvalue scriptid="val_semestral">
       <abbreviation>S</abbreviation>
       <isinactive>F</isinactive>
@@ -29,6 +24,11 @@
       <abbreviation>A</abbreviation>
       <isinactive>F</isinactive>
       <value>Anual</value>
+    </customvalue>
+    <customvalue scriptid="val_trimestral">
+      <abbreviation>T</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Trimestral</value>
     </customvalue>
   </customvalues>
 </customlist>

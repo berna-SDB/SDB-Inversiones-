@@ -1,13 +1,51 @@
 <transactioncolumncustomfield scriptid="custcol_sdb_inv_ext_instrumento">
   <accesslevel>2</accesslevel>
+  <aidescription></aidescription>
   <applyformatting>F</applyformatting>
+  <colexpense>F</colexpense>
+  <colexpensereport>F</colexpensereport>
+  <colgrouponinvoices>F</colgrouponinvoices>
+  <colinventoryadjustment>F</colinventoryadjustment>
+  <colitemfulfillment>F</colitemfulfillment>
+  <colitemfulfillmentorder>F</colitemfulfillmentorder>
+  <colitemreceipt>F</colitemreceipt>
+  <colitemreceiptorder>F</colitemreceiptorder>
   <coljournal>T</coljournal>
+  <colkititem>F</colkititem>
+  <colpackingslip>F</colpackingslip>
+  <colperiodendjournal>F</colperiodendjournal>
+  <colpickingticket>F</colpickingticket>
+  <colprintflag>F</colprintflag>
+  <colpurchase>F</colpurchase>
+  <colreturnform>F</colreturnform>
+  <colsale>F</colsale>
+  <colstorewithgroups>F</colstorewithgroups>
+  <coltransferorder>F</coltransferorder>
+  <columncustomtransactions></columncustomtransactions>
+  <defaultchecked>F</defaultchecked>
+  <defaultselection></defaultselection>
+  <defaultvalue></defaultvalue>
   <description>Instrumento del exterior asociado a esta linea del asiento</description>
+  <displayheight></displayheight>
   <displaytype>NORMAL</displaytype>
+  <displaywidth></displaywidth>
+  <dynamicdefault></dynamicdefault>
+  <encryptatrest>F</encryptatrest>
   <fieldtype>SELECT</fieldtype>
+  <help></help>
+  <isformula>F</isformula>
   <ismandatory>F</ismandatory>
   <label>Instrumento Exterior</label>
+  <linktext></linktext>
+  <maxlength></maxlength>
+  <maxvalue></maxvalue>
+  <minvalue></minvalue>
+  <onparentdelete>NO_ACTION</onparentdelete>
   <searchlevel>2</searchlevel>
   <selectrecordtype>[scriptid=customrecord_sdb_inv_ext_instrumento]</selectrecordtype>
+  <showhierarchy>F</showhierarchy>
+  <sourcefilterby></sourcefilterby>
+  <sourcefrom></sourcefrom>
+  <sourcelist></sourcelist>
   <storevalue>T</storevalue>
 </transactioncolumncustomfield>

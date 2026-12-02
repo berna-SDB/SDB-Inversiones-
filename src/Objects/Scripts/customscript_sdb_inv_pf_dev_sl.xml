@@ -10,32 +10,58 @@
   <scriptcustomfields>
     <scriptcustomfield scriptid="custscript_sdb_pf_dev_cta_int_dev">
       <accesslevel>2</accesslevel>
+      <aidescription></aidescription>
       <applyformatting>F</applyformatting>
       <checkspelling>F</checkspelling>
       <defaultchecked>F</defaultchecked>
+      <defaultselection></defaultselection>
+      <defaultvalue></defaultvalue>
+      <description></description>
+      <displayheight></displayheight>
       <displaytype>NORMAL</displaytype>
+      <displaywidth></displaywidth>
+      <dynamicdefault></dynamicdefault>
       <fieldtype>SELECT</fieldtype>
+      <help></help>
       <isformula>F</isformula>
       <ismandatory>F</ismandatory>
       <label>Cta Intereses Devengados (default)</label>
+      <linktext></linktext>
+      <maxlength></maxlength>
+      <maxvalue></maxvalue>
+      <minvalue></minvalue>
       <onparentdelete>NO_ACTION</onparentdelete>
       <searchlevel>2</searchlevel>
       <selectrecordtype>-112</selectrecordtype>
+      <setting></setting>
       <storevalue>T</storevalue>
     </scriptcustomfield>
     <scriptcustomfield scriptid="custscript_sdb_pf_dev_cta_int_gan">
       <accesslevel>2</accesslevel>
+      <aidescription></aidescription>
       <applyformatting>F</applyformatting>
       <checkspelling>F</checkspelling>
       <defaultchecked>F</defaultchecked>
+      <defaultselection></defaultselection>
+      <defaultvalue></defaultvalue>
+      <description></description>
+      <displayheight></displayheight>
       <displaytype>NORMAL</displaytype>
+      <displaywidth></displaywidth>
+      <dynamicdefault></dynamicdefault>
       <fieldtype>SELECT</fieldtype>
+      <help></help>
       <isformula>F</isformula>
       <ismandatory>F</ismandatory>
       <label>Cta Intereses Ganados (default)</label>
+      <linktext></linktext>
+      <maxlength></maxlength>
+      <maxvalue></maxvalue>
+      <minvalue></minvalue>
       <onparentdelete>NO_ACTION</onparentdelete>
       <searchlevel>2</searchlevel>
       <selectrecordtype>-112</selectrecordtype>
+      <setting></setting>
       <storevalue>T</storevalue>
     </scriptcustomfield>
   </scriptcustomfields>
@@ -45,6 +71,8 @@
       <allpartners>F</allpartners>
       <allroles>F</allroles>
       <audslctrole>ADMINISTRATOR</audslctrole>
+      <custscript_sdb_pf_dev_cta_int_dev>[ACCOUNT_SPECIFIC_VALUE]</custscript_sdb_pf_dev_cta_int_dev>
+      <custscript_sdb_pf_dev_cta_int_gan>[ACCOUNT_SPECIFIC_VALUE]</custscript_sdb_pf_dev_cta_int_gan>
       <eventtype></eventtype>
       <isdeployed>T</isdeployed>
       <isonline>F</isonline>
